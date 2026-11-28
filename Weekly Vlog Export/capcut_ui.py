@@ -105,7 +105,12 @@ class CapCut:
 
     def launch(self):
         if not self.environment_window():
-            subprocess.Popen([str(self.exporter.CAPCUT)], cwd=self.exporter.CAPCUT.parent)
+            others = [h for h,p,t in self.exporter.windows()
+                      if t=='CapCut' and process_image(p) != self.binary]
+            if others:
+                raise RuntimeError(f'Close the unsupported CapCut window before opening supported build {CAPCUT_BUILD}.')
+            if not self.windows('CapCut'):
+                subprocess.Popen([str(self.binary)], cwd=self.binary.parent)
         return self.await_home()
 
     def environment_window(self):
@@ -127,6 +132,10 @@ class CapCut:
                     acknowledged = True
                 return None
             window = self.current_window('CapCut')
+            if window is None:
+                candidates = self.windows('CapCut')
+                if len(candidates)==1 and user.IsIconic(candidates[0]):
+                    window=self.get_window('CapCut')
             if window is None:
                 return None
             try:

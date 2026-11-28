@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.3
+
+- Review & Export can keep the original music or replace a selected soundtrack with a local MP3. Existing trims and timeline edits remain in the working copy, with preview and undo.
+- CapCut launches the qualified executable directly and stops if an incompatible CapCut window is open.
+- Verified revision records can retain an archived prior pair and keep editor submission on hold.
+
 ## 1.3.2
 
 Native final exports preserve approved 30 fps and 29.97 fps timelines. Qualification verified the real 30 fps export through exact frame timestamps, full decode, editorial audio and picture spot checks, and a byte-verified filesystem delivery. The controller records a verified render checkpoint before restoring the import preset, allowing recovery without a duplicate render. The standard 29.97 fps preset was checked on an existing disposable draft without exporting it.

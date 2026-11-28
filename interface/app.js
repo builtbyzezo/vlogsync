@@ -250,10 +250,20 @@ $("settings-open").onclick=()=>{
   $("power-value").textContent=$("power").selectedOptions[0].textContent;
   $("auto-value").textContent=$("auto-open").checked ? "On" : "Off";
   $("version").textContent=current.version;
+  const music=current.settings.music_sources ?? {Spotify:"https://open.spotify.com/"};
+  const musicCard=document.createElement("div");
+  musicCard.append(editorDetail("Optional music discovery website"));
+  const musicUrl=document.createElement("input");
+  musicUrl.id="music-site"; musicUrl.type="url"; musicUrl.placeholder="https://";
+  musicUrl.value=music["Music discovery"] ?? "";
+  musicUrl.setAttribute("aria-label","Optional music discovery website");
+  musicCard.append(musicUrl);
+  details.append(musicCard);
   $("settings").showModal();
 };
 $("settings-save").onclick=async()=>{
-  if (await send("settings",{power:$("power").value,auto_open:$("auto-open").checked,auto_prepare:$("auto-prepare").checked,space:{space:$("space-name").value,upload:$("space-upload").value,completed:$("space-completed").value}})) {settingsDirty=false; $("settings").close();}
+  if (await send("settings",{power:$("power").value,auto_open:$("auto-open").checked,auto_prepare:$("auto-prepare").checked,space:{space:$("space-name").value,upload:$("space-upload").value,completed:$("space-completed").value},
+    music_sources:{"Spotify":"https://open.spotify.com/",...($("music-site").value.trim()?{"Music discovery":$("music-site").value.trim()}:{})}})) {settingsDirty=false; $("settings").close();}
 };
 $("clearance").onclick=async()=>{
   $("clearance-message").textContent="Checking saved coverage…";
@@ -418,6 +428,47 @@ async function editorPanel(mode, open=true) {
       title.value=editorInputs.get(key) ?? row.title ?? `Vlog ${row.n}`;
       title.maxLength=80; title.setAttribute("aria-label",`Final video title for Vlog ${row.n}`);
       controls.append(button("Open in CapCut",()=>send("editor-open",{n:row.n})),title);
+      if (!current.demo && !row.export_hold) {
+        const music=document.createElement("details");
+        const summary=document.createElement("summary");
+        summary.textContent=row.soundtrack_label ? "Replacement music" : "Original Music";
+        const body=document.createElement("div");
+        music.append(summary,body);
+        music.addEventListener("toggle",async()=>{
+          if (!music.open || body.childElementCount) return;
+          const result=await send("editor-music-list",{n:row.n});
+          if (!result) return;
+          if (row.soundtrack_label) {
+            body.append(editorDetail(row.soundtrack_label),
+              button("Preview in CapCut",()=>send("editor-open",{n:row.n})),
+              button("Undo replacement",()=>run("editor-music-undo",{n:row.n,revision:row.revision})));
+            return;
+          }
+          for(const [label,url] of Object.entries(result.shortcuts)) {
+            try { if(new URL(url).protocol!=="https:") continue; } catch { continue; }
+            const link=document.createElement("a");
+            link.textContent=label;
+            link.href=url; link.target="_blank"; link.rel="noopener noreferrer";
+            body.append(link,document.createTextNode(" "));
+          }
+          if (!result.tracks.length) {
+            body.append(editorDetail("No separately editable soundtrack was found."));
+            return;
+          }
+          const select=document.createElement("select");
+          select.setAttribute("aria-label","Original soundtrack to replace");
+          select.append(new Option("Choose the soundtrack", ""));
+          for(const track of result.tracks)
+            select.append(new Option(`${track.name} (${track.placements} placements)`,track.id));
+          body.append(select,button("Replace Music",async()=>{
+            if (!select.value) return notice("Choose the soundtrack you want to replace.");
+            const file=await send("editor-music-pick",{n:row.n});
+            if (file?.path) await run("editor-music-replace",
+              {n:row.n,material:select.value,path:file.path,revision:row.revision});
+          }));
+        });
+        card.append(music);
+      }
       titles.set(row.n,{title,revision:row.revision});
       if (row.export_hold) card.append(editorDetail(row.export_hold));
       if (row.master_verified && !row.export_hold) selectRow(card,row);

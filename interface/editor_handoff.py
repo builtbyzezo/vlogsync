@@ -80,7 +80,8 @@ def inventory(panel):
                 files[role]=dict(path=str(path),sha256=tx['sha256'])
             if len(files)==2:
                 result[n]=dict(n=n,date=day,files=files)
-    return result
+    from revision_completion import editor_held
+    return {n: row for n,row in result.items() if not editor_held(panel.root.parent,n)}
 
 
 def confirmed(panel, number):
@@ -793,6 +794,30 @@ def action(panel,name,data):
             state[str(number)]=rows[number] | {'state':'unshared'}
             atomic(path,state)
             return {'saved':True}
+        if name in ('editor-music-list','editor-music-pick','editor-music-replace','editor-music-undo'):
+            if row.get('state') not in ('review','approved') or not panel.live:
+                raise ValueError('Music preview requires a prepared local working copy.')
+            w=engine(panel)
+            import soundtrack
+            with w.local_lock().open('a+b') as lease:
+                lease.seek(0)
+                w.msvcrt.locking(lease.fileno(),w.msvcrt.LK_NBLCK,1)
+                draft,entry=local_draft(w.exports.ROOT,row['working'])
+                if entry['draft_id']!=row['working_id'] or (draft/'.locked').exists():
+                    raise ValueError('Close the exact working copy in CapCut before changing music.')
+                if row.get('working')==row.get('returned'):
+                    raise ValueError('The returned original is protected.')
+                if name=='editor-music-list':
+                    return {'tracks':soundtrack.candidates(read(draft/'draft_content.json')),
+                            'shortcuts':read(panel.config,{}).get('music_sources',soundtrack.DEFAULT_SOURCES)}
+                if name=='editor-music-pick':
+                    return {'path':soundtrack.select_mp3()}
+                proof=path.parent/('Soundtrack-'+entry['draft_id'])
+                proof.mkdir(exist_ok=True)
+                soundtrack.apply(draft,row,'undo' if name.endswith('undo') else 'replace',
+                                 data,proof,w.exports.PROBE,atomic,revision)
+                atomic(path,state)
+                return {'saved':True}
         if name=='editor-open' and row.get('state') in ('review','approved'):
             if panel.live:
                 w=engine(panel)

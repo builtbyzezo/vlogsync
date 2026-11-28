@@ -35,6 +35,9 @@ def mounted_path(youtube, legacy, role, checksum, old_stamp):
             raise RuntimeError('Unexpected number in the renumbering migration')
         final_name = f'Vlog {row["number"]}.mp4'
     relative = Path(ROLE_DIR[role], final_name)
+    from revision_completion import prior_source
+    if revised := prior_source(youtube, row, role, checksum, old_stamp, relative):
+        return revised
     if row['path'] != relative.as_posix() or row['sha256'] != checksum or row['stamp'][0] != old_stamp[0]:
         raise RuntimeError(f'Drive organization identity mismatch: {key}')
     return youtube / relative, row['stamp']

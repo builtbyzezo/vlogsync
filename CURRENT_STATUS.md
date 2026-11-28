@@ -1,5 +1,9 @@
 # Current status
 
+## 1.3.3 soundtrack review
+
+Original Music is the default. Replacement is limited to an eligible soundtrack material explicitly selected in the working copy. Local fixtures cover source trims, placement, undo and protection of separate audio. Two eight-second native CapCut 9.8 exports verified the original and replacement tones at both timeline placements and the separate audio throughout. Undo restored the saved original edit, and the standard HEVC preset was restored. CapCut 9.8.0.4213 remains the supported build.
+
 ## 1.3.2 native final timeline profiles
 
 Native final exports preserve approved 30 fps and 29.97 fps timelines. Qualification verified the real 30 fps export through exact frame timestamps, full decode, editorial audio and picture spot checks, and a byte-verified filesystem delivery. The controller records a verified render checkpoint before restoring the import preset, allowing recovery without a duplicate render. The standard 29.97 fps preset was checked on an existing disposable draft without exporting it.

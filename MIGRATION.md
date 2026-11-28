@@ -29,3 +29,7 @@ To roll back 1.3.0, close the idle panel, restore the saved 1.2.3 qualification 
 To roll back 1.3.1, close the idle panel, restore the saved 1.3.0 qualification marker, and use the saved 1.3.0 launcher. Preserve the local editor-handoff journal and untouched draft backups.
 
 To roll back 1.3.2, close the idle panel, restore the saved 1.3.1 qualification marker, and run the saved 1.3.1 launcher. Preserve the editor-handoff journal and verified final outputs.
+
+## Verified output revisions
+
+Keep the original completion certificates and private migration overlays with the installation. A workspace revision record can link a verified current pair to a checksum-verified archival prior pair. Verify both before activation, retain the editor hold where required, and never reset the numbering ledger. Leave private bindings out of public release archives.

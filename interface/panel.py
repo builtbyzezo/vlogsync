@@ -22,7 +22,7 @@ sys.path.insert(0, str(ENGINE))
 import numbering
 from wve_safety import atomic, diagnostic
 
-VERSION = '1.3.2'
+VERSION = '1.3.3'
 ROLES = ('Master', 'Proxy')
 NAMES = {'extra':'Extra Footage','master':'1080p Master Vlogs',
          'proxy':'720p Editor Proxies','edited':'Edited Videos'}
@@ -176,6 +176,9 @@ class Panel:
                             or type(auto_prepare) is not bool):
                         raise ValueError('Enter a Space and both destination folder names.')
                     editor_settings={'space':{k:v.strip() for k,v in space.items()},'auto_prepare':auto_prepare}
+                if 'music_sources' in data:
+                    from soundtrack import sources
+                    editor_settings['music_sources']=sources(data['music_sources'])
                 atomic(self.config, {**status['settings'],'power':power,'auto_open':data['auto_open'],**editor_settings})
                 return
             if name=='number' and (mode in ('ready','complete') or mode=='error' and not activity.get('run')):

@@ -1,5 +1,9 @@
 # Roadmap
 
+## 1.3.3 soundtrack review
+
+Optional local MP3 replacement and configurable music website shortcuts are part of Review & Export. YouTube scheduling remains outside this release.
+
 ## Phase 1
 
 Version 1.1.0 completes Phase 1 on the qualified Windows laptop. Preserve the standalone camera adapter, previous rollback, and production safety guards. A second Windows computer requires device and installation preflight before use. Ambiguous multi-job recovery remains a manual review.
