@@ -19,7 +19,7 @@ VlogSync 1.2.3 adds a local browser panel for reviewing imports, approving expor
 ### Installation and first run
 
 1. Use 64-bit Windows with an active desktop session, English Windows OCR, Python 3.12, CapCut 9.8.0.4213 in English, and a compatible FFmpeg/FFprobe installation. VlogSync no longer imports Process Vlogs. Install CapCut, Windows OCR and FFmpeg separately. Set VLOGSYNC_FFMPEG_BIN to the directory containing both tools if they are outside PATH.
-2. Download the [1.3.3 installation ZIP](https://github.com/builtbyzezo/vlogsync/archive/refs/tags/v1.3.3.zip) or clone the repository. Keep the three source directories at their relative locations. Install the pinned Python package with `python -m pip install -r "Weekly Vlog Export/requirements.txt"`.
+2. Download the [1.4.0 installation ZIP](https://github.com/builtbyzezo/vlogsync/archive/refs/tags/v1.4.0.zip) or clone the repository. Keep the three source directories at their relative locations. Install the pinned Python package with `python -m pip install -r "Weekly Vlog Export/requirements.txt"`.
 3. From the `Weekly Vlog Export` folder, run `python setup_vlogsync.py "C:/Vlog Workspace/VlogSync" --last-number 0 --timezone Etc/UTC` for a fresh archive, using the recording timezone in place of Etc/UTC. Set the printed PowerShell workspace override. Migrating operators must reuse their existing ledger and reviewed records instead of resetting the next number.
 4. Create local CapCut drafts named `1122` (one synthetic clip with audio at 29.97 fps) and `1123` (empty) in the qualified CapCut version, then save and close them normally. VlogSync verifies the template layout before registering clones. Preserve or import the private reviewed source groups into `%LOCALAPPDATA%/VlogSync/review-session.json` if migrating. A new workspace can discover footage with no prior review. Inspect the preview explicitly before reserving numbers.
 5. Run the automated suite from `Weekly Vlog Export` with `python -B -m unittest -v test_phase1`, then qualify disposable clips on the actual display and device. Inspect `--numbering` and `--preview`. Only after approving that preview use `--reserve-reviewed` and then `--execute-preview`. Keep the frozen plan for recovery.
@@ -31,6 +31,8 @@ The CapCut window must be visible and on an unlocked desktop. The current automa
 ### Optional soundtrack replacement
 
 In Review & Export, leave **Original Music** selected to retain the returned edit. To replace a separately editable soundtrack, close its working copy in CapCut, choose the soundtrack and select a local MP3. The replacement must cover every existing source trim. Preview in CapCut before approving the new revision. Undo restores the original soundtrack while the replacement revision is unchanged. Settings can add an HTTPS discovery shortcut alongside Spotify. The original returned project stays untouched.
+
+See the [YouTube setup and recovery guide](PHASE4_CANDIDATE.md) for reviewed private uploads and separately approved schedules.
 
 ## Technical documentation and AI handover
 

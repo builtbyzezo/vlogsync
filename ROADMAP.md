@@ -1,5 +1,10 @@
 # Roadmap
 
+## 1.4.0
+
+YouTube batch uploads and scheduling are available in 1.4.0.
+
+
 ## 1.3.3 soundtrack review
 
 Optional local MP3 replacement and configurable music website shortcuts are part of Review & Export. YouTube scheduling remains outside this release.

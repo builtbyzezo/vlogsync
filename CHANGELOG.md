@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.0
+
+Private-first YouTube batch uploads, resumable transfers and separately approved schedules.
+
+
 ## 1.3.3
 
 - Review & Export can keep the original music or replace a selected soundtrack with a local MP3. Existing trims and timeline edits remain in the working copy, with preview and undo.

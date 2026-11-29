@@ -237,9 +237,19 @@ class YouTube:
                                  "POST", data, {"Content-Type": mime}))
 
     def schedule(self, id_, old, future):
+        return self._private_status(id_, old, future)
+
+    def clear_schedule(self, id_, old):
+        if old.get("privacyStatus") != "private" or not old.get("publishAt"):
+            raise Hold("Only a verified private scheduled video can be unscheduled.")
+        return self._private_status(id_, old, None)
+
+    def _private_status(self, id_, old, future):
         mutable = ("license", "embeddable", "publicStatsViewable", "selfDeclaredMadeForKids", "containsSyntheticMedia")
         status = {k: old[k] for k in mutable if k in old}
-        status.update(privacyStatus="private", publishAt=future)
+        status["privacyStatus"] = "private"
+        if future is not None:
+            status["publishAt"] = future
         # No automatic retry. If the response is lost, independently reconcile the same ID.
         return checked(self.call(query(API+"videos", {"part": "status"}), "PUT",
                                  encode(dict(id=id_, status=status)), {"Content-Type": "application/json"}, timeout=20))

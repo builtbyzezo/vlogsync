@@ -1,5 +1,10 @@
 # Current status
 
+## 1.4.0
+
+YouTube uploads use a standalone worker and a pinned channel. Public scheduling requires separate approval.
+
+
 ## 1.3.3 soundtrack review
 
 Original Music is the default. Replacement is limited to an eligible soundtrack material explicitly selected in the working copy. Local fixtures cover source trims, placement, undo and protection of separate audio. Two eight-second native CapCut 9.8 exports verified the original and replacement tones at both timeline placements and the separate audio throughout. Undo restored the saved original edit, and the standard HEVC preset was restored. CapCut 9.8.0.4213 remains the supported build.

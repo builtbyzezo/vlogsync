@@ -145,6 +145,21 @@ class PublishingTests(unittest.TestCase):
         self.assertEqual(payload["status"]["privacyStatus"],"private")
         self.assertNotIn("publishAt",payload["status"])
 
+    def test_clear_schedule_keeps_private_and_retains_mutable_status(self):
+        writes=[]
+        def call(endpoint,method,data,headers,timeout):
+            writes.append((endpoint,method,json.loads(data)))
+            return 200,{},wire.encode({"id":ID})
+        api=wire.YouTube(call)
+        old={"privacyStatus":"private","publishAt":"2099-02-01T23:00:00Z",
+             "license":"youtube","embeddable":True,"selfDeclaredMadeForKids":False}
+        api.clear_schedule(ID,old)
+        self.assertEqual(writes[0][1],"PUT")
+        self.assertEqual(writes[0][2]["status"],{k:v for k,v in old.items() if k!="publishAt"})
+        with self.assertRaises(wire.Hold):
+            api.clear_schedule(ID,{"privacyStatus":"public"})
+        self.assertEqual(len(writes),1)
+
     def test_pinned_channel_and_session_url(self):
         with self.assertRaises(wire.Hold):
             wire.session_endpoint("https://example.org/upload/youtube/v3/videos?upload_id=x")

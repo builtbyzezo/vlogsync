@@ -1,6 +1,6 @@
-# Phase 4 YouTube qualification candidate
+# YouTube setup and recovery
 
-Version 1.4.0-rc1 is isolated from the stable 1.3.3 installation. No OAuth grant or video ID is included in this worktree. The GitHub release is gated on qualification.
+OAuth grants and video IDs stay in local application data.
 
 ## Local workflow
 
