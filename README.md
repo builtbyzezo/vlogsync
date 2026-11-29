@@ -28,6 +28,10 @@ The CapCut window must be visible and on an unlocked desktop. The current automa
 
 [Source and downloads](https://github.com/builtbyzezo/vlogsync) · [Tagged releases](https://github.com/builtbyzezo/vlogsync/releases)
 
+### Windows desktop shortcut
+
+After installing the shared `Launch VlogSync.cmd`, run `desktop/Install-VlogSyncShortcut.ps1` once to create or refresh the VlogSync shortcut. Use its `-InstallRoot` and `-Pythonw` options if the local installation paths differ. The shortcut opens the installed release in a Chrome app window and returns to that session on subsequent clicks. Controller output stays in `%LOCALAPPDATA%/VlogSync/Desktop/launcher.log`. Keep the bridge, icon and shared launcher outside versioned install directories. Update the version pointer in the existing launcher when promoting future releases.
+
 ### Optional soundtrack replacement
 
 In Review & Export, leave **Original Music** selected to retain the returned edit. To replace a separately editable soundtrack, close its working copy in CapCut, choose the soundtrack and select a local MP3. The replacement must cover every existing source trim. Preview in CapCut before approving the new revision. Undo restores the original soundtrack while the replacement revision is unchanged. Settings can add an HTTPS discovery shortcut alongside Spotify. The original returned project stays untouched.
