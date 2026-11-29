@@ -106,9 +106,10 @@ function render(s) {
   connected = true;
   current = s;
   $("settings-open").disabled = false;
+  $("youtube").disabled = false;
   const a = s.activity;
   const idle = ["ready","review","complete","error","cancelled"].includes(a.status);
-  for (const id of ["editor-upload","editor-sync","editor-review","auto-prepare"]) $(id).disabled=!idle;
+  for (const id of ["editor-upload","editor-sync","editor-review","auto-prepare","youtube"]) $(id).disabled=!idle;
   if (a.editor_operation && ["processing","interrupted","error"].includes(a.status))
     $("editor-review").disabled=false;
   $("auto-prepare").checked = s.settings.auto_prepare !== false;
@@ -187,9 +188,9 @@ async function refresh() {
     const controls=$("controls");
     controls.replaceChildren();
     delete controls.dataset.key;
-    for (const id of ["scan","approve","edit-number","settings-open","settings-save","clearance","editor-upload","editor-sync","editor-review","auto-prepare"]) $(id).disabled=true;
+    for (const id of ["scan","approve","edit-number","settings-open","settings-save","clearance","editor-upload","editor-sync","editor-review","auto-prepare","youtube"]) $(id).disabled=true;
     for (const button of document.querySelectorAll("[data-folder]")) button.disabled=true;
-    for (const id of ["confirm-dialog","settings","number-dialog","editor-dialog"]) if ($(id).open) $(id).close();
+    for (const id of ["confirm-dialog","settings","number-dialog","editor-dialog","youtube-dialog"]) if ($(id).open) $(id).close();
   }
 }
 for (const name of ["import","export"]) $(name+"-tab").onclick=()=>switchTab(name);
@@ -522,3 +523,151 @@ async function startSync(open=true) {
 }
 $("editor-sync").onclick=()=>startSync();
 $("editor-review").onclick=()=>editorPanel("review");
+function youtubeFields(values, compact=false) {
+  const box=document.createElement("div");
+  box.className="settings-list";
+  const fields={};
+  function input(key,label,type,choices) {
+    const row=document.createElement("label");
+    row.textContent=label+" ";
+    const el=document.createElement(choices?"select":type==="textarea"?"textarea":"input");
+    if (choices) for(const [v,t] of choices) el.append(new Option(t,v));
+    else if (type!=="textarea") el.type=type;
+    const value=values[key];
+    el.value=Array.isArray(value)?value.join(", "):value==null?"":String(value);
+    row.append(el); box.append(row); fields[key]=el;
+  }
+  input("title",compact?"Title override":"Default title","text");
+  input("description",compact?"Description override":"Description","textarea");
+  input("tags",compact?"Tags override":"Tags (comma separated)","text");
+  input("category","Category ID","text");
+  input("made_for_kids","Made for kids","select",[["","Choose"],["false","No"],["true","Yes"]]);
+  input("synthetic","Requires altered-content disclosure","select",[["","Choose"],["false","No"],["true","Yes"]]);
+  input("license","License","select",[["youtube","Standard YouTube"],["creativeCommon","Creative Commons"]]);
+  for(const [key,label] of [["embeddable","Allow embedding"],["public_stats","Public statistics"]])
+    input(key,label,"select",[["true","Yes"],["false","No"]]);
+  function read() {
+    const out={};
+    for(const [k,e] of Object.entries(fields)) {
+      const v=e.value;
+      if (compact && v===String(values[k]??"") && k!=="tags") continue;
+      if (compact && k==="tags" && v===(values.tags??[]).join(", ")) continue;
+      if (["made_for_kids","synthetic","embeddable","public_stats"].includes(k)) out[k]=v===""?null:v==="true";
+      else out[k]=k==="tags"?v.split(",").map(s=>s.trim()).filter(Boolean):v;
+    }
+    return out;
+  }
+  return {box,read};
+}
+
+async function youtubeDialog() {
+  const info=await send("youtube-list");
+  if(!info) return;
+  const dialog=$("youtube-dialog"), body=$("youtube-body");
+  body.replaceChildren();
+  body.append(editorDetail(info.channel
+      ? `${info.channel.title} · ${info.channel.id}`
+      : "Channel disconnected. Local review is available. Connect a Desktop OAuth client to authorize uploads."));
+  const progress=info.progress;
+  if(progress.state!=="idle") {
+    const detail=progress.message??(progress.filename
+        ? `${progress.filename} · ${Math.round(100*progress.accepted_bytes/progress.total)}% acknowledged`
+        : `Worker status: ${progress.state}`);
+    body.append(editorDetail(detail));
+  }
+  const dates=document.createElement("div"), fields={};
+  for(const [name,label,type,value] of [["date","Start date","date",""],["time","Daily time","time","18:00"],
+      ["timezone","Time zone","text",Intl.DateTimeFormat().resolvedOptions().timeZone]]) {
+    const l=document.createElement("label"), e=document.createElement("input");
+    l.textContent=label+" "; e.type=type; e.value=value; l.append(e); dates.append(l); fields[name]=e;
+  }
+  body.append(dates);
+  const prefs=document.createElement("details"), prefLabel=document.createElement("summary");
+  prefLabel.textContent="Upload defaults"; prefs.append(prefLabel);
+  const global=youtubeFields(info.defaults);
+  prefs.append(global.box,button("Save defaults",()=>send("youtube-save-defaults",{defaults:global.read()})));
+  body.append(prefs);
+  const list=document.createElement("div"); list.className="settings-list";
+  const selected=[];
+  for(const file of info.files) {
+    const card=document.createElement("details");card.className="setting-card";
+    const heading=document.createElement("summary"), pick=document.createElement("input");
+    pick.type="checkbox"; pick.setAttribute("aria-label",`Select ${file.name}`);
+    pick.addEventListener("click",e=>e.stopPropagation()); heading.append(pick,document.createTextNode(file.name));
+    const custom=youtubeFields(info.defaults,true), thumb=document.createElement("select");
+    thumb.setAttribute("aria-label",`Thumbnail for ${file.name}`);
+    thumb.append(new Option("No thumbnail",""));
+    for(const n of info.images) thumb.append(new Option(n,n));
+    thumb.value=file.thumbnail??"";
+    card.append(heading,thumb);
+    if(file.thumbnails.length>1) card.append(editorDetail("Multiple matching thumbnails. Choose one if needed."));
+    card.append(custom.box); list.append(card);
+    selected.push({file,pick,thumb,custom});
+  }
+  if(!info.files.length) list.append(editorDetail("No eligible MP4 files in Edited Videos."));
+  body.append(list);
+  if(selected.length) body.append(button("Select all",()=>selected.forEach(x=>x.pick.checked=true)));
+  function slotSpec() {return Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,v.value]));}
+  async function review(action,payload) {
+    const data=await send(action,{...slotSpec(),...payload});
+    if(!data) return;
+    const plan=data.review, schedule=plan.mode==="public schedule";
+    body.replaceChildren();
+    body.append(editorDetail(plan.channel? `Channel ${plan.channel}` : "Offline review. Channel schedule conflicts are unverified."));
+    body.append(editorDetail(schedule?"This approval will schedule public release on the dates below.":"This approval uploads private videos only. Suggested release times require separate approval."));
+    for(const row of (schedule?plan.rows:plan.videos)) {
+      const card=document.createElement("div");card.className="setting-card";
+      const at=new Intl.DateTimeFormat(undefined,{dateStyle:"medium",timeStyle:"short",timeZone:plan.timezone})
+        .format(new Date(row.publish_at??row.slot));
+      card.append(editorDetail(`${row.metadata?.title??row.title} · ${at} (${plan.timezone})`));
+      if(!schedule) {
+        card.append(editorDetail(`${row.name} · ${row.thumbnail??"No thumbnail"} · private`));
+        const more=document.createElement("details"), label=document.createElement("summary");
+        label.textContent="Review metadata";more.append(label,editorDetail(row.metadata.description || "No description"),
+          editorDetail(row.metadata.tags.join(", ") || "No tags"),
+          editorDetail(`Category ${row.metadata.category} · ${row.metadata.license} · Made for kids: ${row.metadata.made_for_kids?"yes":"no"} · Altered content: ${row.metadata.synthetic?"yes":"no"} · Embedding: ${row.metadata.embeddable?"on":"off"} · Public stats: ${row.metadata.public_stats?"on":"off"}`));
+        card.append(more);
+      } else card.append(editorDetail(`YouTube ID ${row.video_id} · ${row.old.publishAt?"Reschedule":"New schedule"}`));
+      body.append(card);
+    }
+    if(info.live && plan.channel) {
+      const term=schedule?"SCHEDULE PUBLIC":"UPLOAD PRIVATE";
+      const phrase=document.createElement("input");
+      phrase.placeholder=term; phrase.setAttribute("aria-label",`Type ${term} to authorize`);
+      const check=document.createElement("input");check.type="checkbox";
+      if(schedule) {
+        const label=document.createElement("label");label.append(check,document.createTextNode(" I reviewed processing, rights, copyright and visibility checks in YouTube Studio for every video."));
+        body.append(label);
+      }
+      body.append(phrase,button(schedule?"Authorize public schedule":"Authorize private upload",async()=>{
+        if(phrase.value!==term || (schedule&&!check.checked)) return notice("Confirm the exact action first.");
+        if(await send(schedule?"youtube-authorize-schedule":"youtube-authorize-private",
+                      {key:data.key,phrase:phrase.value,studio_reviewed:check.checked})) await youtubeDialog();
+      }));
+    }
+    body.append(button("Back",youtubeDialog));
+  }
+  body.append(button("Review private upload batch",()=>review("youtube-preview",{
+    defaults:global.read(),
+    videos:selected.filter(x=>x.pick.checked).map(x=>({name:x.file.name,thumbnail:x.thumb.value,metadata:x.custom.read()}))
+  })));
+  if(info.jobs.length) {
+    const box=document.createElement("details"), label=document.createElement("summary");
+    label.textContent="Uploaded videos and scheduling";box.append(label);
+    const jobs=[];
+    for(const job of info.jobs) {
+      const row=document.createElement("label"), pick=document.createElement("input");pick.type="checkbox";
+      row.append(pick,document.createTextNode(` ${job.filename} · ${job.video_id} · ${job.confirmed_slot??job.processing??"processing"}`));
+      box.append(row);jobs.push({job,pick});
+    }
+    box.append(button("Review public schedule or reschedule",()=>review("youtube-schedule-preview",{
+      jobs:jobs.filter(x=>x.pick.checked).map(x=>x.job.key)
+    })));body.append(box);
+  }
+  if(info.can_resume && info.channel && info.live &&
+     (info.progress.state!=="complete" || info.progress.results?.some(r=>r.thumbnail_pending||r.processing!=="succeeded")))
+    body.append(button("Resume or refresh approved batch",async()=>{if(await send("youtube-resume")) await youtubeDialog();}));
+  body.append(button("Refresh status",youtubeDialog));
+  if(!dialog.open) dialog.showModal();
+}
+$("youtube").onclick=youtubeDialog;

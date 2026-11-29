@@ -22,7 +22,7 @@ sys.path.insert(0, str(ENGINE))
 import numbering
 from wve_safety import atomic, diagnostic
 
-VERSION = '1.3.3'
+VERSION = '1.4.0-rc1'
 ROLES = ('Master', 'Proxy')
 NAMES = {'extra':'Extra Footage','master':'1080p Master Vlogs',
          'proxy':'720p Editor Proxies','edited':'Edited Videos'}
@@ -138,6 +138,11 @@ class Panel:
             activity = status['activity']
             mode = activity['status']
             busy = mode in ('scanning','processing','interrupted')
+            if name.startswith('youtube-'):
+                if busy:
+                    raise ValueError('Finish or reconcile the current VlogSync operation first.')
+                from youtube_publish import local_action
+                return local_action(self,name,data)
             if name.startswith('editor-'):
                 own_child = self.child is not None and self.child.poll() is None
                 editor_recovery = activity.get('editor_operation') and name in ('editor-list','editor-resume')
@@ -355,7 +360,8 @@ def handler(panel, token):
                 return self.reply(403,{'error':'This request did not come from VlogSync.'})
             try:
                 length=int(self.headers.get('Content-Length','0'))
-                if self.headers.get_content_type()!='application/json' or not 1<=length<=4096:
+                limit=262144 if self.path=='/api/youtube-preview' else 4096
+                if self.headers.get_content_type()!='application/json' or not 1<=length<=limit:
                     raise ValueError('Invalid request.')
                 self.connection.settimeout(5)
                 body=json.loads(self.rfile.read(length))
