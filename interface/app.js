@@ -561,7 +561,7 @@ function youtubeFields(values, compact=false) {
 }
 
 async function youtubeDialog() {
-  const info=await send("youtube-list");
+  const info=(await send("youtube-list"))?.result;
   if(!info) return;
   const dialog=$("youtube-dialog"), body=$("youtube-body");
   body.replaceChildren();
@@ -609,7 +609,7 @@ async function youtubeDialog() {
   if(selected.length) body.append(button("Select all",()=>selected.forEach(x=>x.pick.checked=true)));
   function slotSpec() {return Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,v.value]));}
   async function review(action,payload) {
-    const data=await send(action,{...slotSpec(),...payload});
+    const data=(await send(action,{...slotSpec(),...payload}))?.result;
     if(!data) return;
     const plan=data.review, schedule=plan.mode==="public schedule";
     body.replaceChildren();

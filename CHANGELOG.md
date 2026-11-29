@@ -1,10 +1,11 @@
 # Changelog
 
-## 1.4.1 maintenance candidate
+## 1.4.1
 
 - Center the workflow at a comfortable reading width and balance it vertically when space allows.
 - Scale card spacing and type with window dimensions. Dialogs keep their headers visible and scroll within the viewport.
 - Include the silent, version-independent Chrome shortcut, Windows icon and reuse of the existing app window.
+- Fix YouTube dialog and review rendering by reading the controller response envelope.
 
 ## 1.4.0
 

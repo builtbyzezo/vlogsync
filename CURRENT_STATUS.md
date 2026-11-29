@@ -1,5 +1,9 @@
 # Current status
 
+## 1.4.1 maintenance
+
+The responsive panel and silent Chrome shortcut are included. The YouTube dialog and its batch reviews read results from the local controller response envelope. The existing private-first approval and scheduling safeguards apply.
+
 ## 1.4.0
 
 YouTube uploads use a standalone worker and a pinned channel. Public scheduling requires separate approval.
