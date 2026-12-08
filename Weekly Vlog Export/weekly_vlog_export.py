@@ -615,6 +615,28 @@ def reconcile_native(plan, ui, jobs, kind):
         event(f'Recovered existing native submission for {kind} {item["date"]}')
 
 
+def prepare_native_export(ui, item, kind, path):
+    """Re-read transient windows only on the preparation side of the submission boundary."""
+    for attempt in range(4):
+        try:
+            screen = ui.prepare_export(item,kind,path)
+            screen.check()
+            screen.button('Export',Box(screen.bounds.w*2//3,screen.bounds.h-95,screen.bounds.w//3,95))
+            screen.check()
+            return screen
+        except RuntimeError as error:
+            transient = str(error).startswith((
+                'Timed out waiting for the fully populated CapCut export settings',
+                'CapCut lost focus or moved before input',
+                'CapCut moved or lost the foreground',
+                'CapCut lost the foreground before its screen could be verified',
+                'Windows declined CapCut foreground access'))
+            if not transient or attempt==3:
+                raise
+            event(f'{kind} {item["date"]}: rechecking CapCut export setup before submission')
+            time.sleep(.5)
+
+
 def queue_round(plan, ui, state, journal, kind, test):
     jobs = state['rounds'][kind]
     seen = {}
@@ -684,21 +706,11 @@ def queue_round(plan, ui, state, journal, kind, test):
                 if shutil.disk_usage(Path.home()).free<reliability.MARGIN:
                     raise RuntimeError('The local export volume has reached its free-space reserve')
                 path = exports.target(todo['date'], kind)
-                try:
-                    screen = ui.prepare_export(todo,kind,path)
-                except RuntimeError as error:
-                    if not str(error).startswith('Timed out waiting for the fully populated CapCut export settings'):
-                        raise
-                    event(f'{kind} {todo["date"]}: retrying the verified setup once before submission')
-                    screen = ui.await_setup('Export-'+todo['title'])
-                    screen = ui.prepare_export(todo,kind,path)
                 camera_check(plan)
-                screen.check()
+                screen = prepare_native_export(ui,todo,kind,path)
                 if camera.read_json(journal.with_name('control.json'),{}).get('request') in ('pause','cancel'):
                     ui.cancel_unsubmitted_setup(todo)
                     continue
-                screen.button('Export', Box(screen.bounds.w*2//3, screen.bounds.h-95,
-                                            screen.bounds.w//3, 95))
                 day = todo['date']
                 retry = bool(state.get('retry_history',{}).get(kind,{}).get(day))
                 jobs[day] = dict(state='triggered', submitted=time.time(), title=todo['title'],
@@ -844,6 +856,20 @@ def store_production_record(run, plan, state):
             exports.draft.write_new(target,exports.draft.encode(document))
 
 
+def require_pristine_run(base, plan, manager):
+    """A missing journal cannot erase durable evidence of an earlier export."""
+    receipts = any(base.glob('*-trigger*.json')) or any(
+        file.name.endswith(('-Master.json','-Proxy.json')) for file in base.glob('*.json'))
+    local_output = any(
+        path!=Path(item.get('existing',{}).get(role,{}).get('path',''))
+        for role in exports.ROUND for item in plan['projects']
+        for path in exports.target(item['date'],role).parent.glob(f'{item["output_stem"]}.*'))
+    snapshots = manager/'Records'/'Recovery snapshots'/base.name
+    published = manager/'Records'/'Runs'/base.name/'queue.json'
+    if receipts or local_output or any(snapshots.glob('*.json')) or published.is_file():
+        raise RuntimeError('The queue journal is missing and export evidence exists. Reconcile the run before submitting.')
+
+
 def run(args):
     global CURRENT_LOG
     approved = None
@@ -894,11 +920,16 @@ def run(args):
             exports.draft.write_new(exports.PLAN,exports.draft.encode(plan))
         if Path(plan['output']) != exports.OUTPUT:
             raise RuntimeError('The manifest destination does not belong to this run')
+        if not args.qualification and reviewed_selection(plan)!=reviewed_selection(approved):
+            raise RuntimeError('The saved run no longer matches the approved preview')
         if not plan['projects']:
             event(f'No pending jobs. Dates needing review: {plan["held"]}')
             return 0
         journal = base/'queue.json'
-        state = exports.draft.read(journal) if journal.is_file() else dict(
+        new_journal = not journal.is_file()
+        if new_journal and not args.qualification:
+            require_pristine_run(base,plan,MANAGER_ROOT)
+        state = exports.draft.read(journal) if not new_journal else dict(
             rounds={kind:{} for kind in exports.ROUND}, max_outstanding={kind:0 for kind in exports.ROUND})
         if not (state.get('preset_restored') and all(
                 item['date'] in state.get('content_evidence',{}) for item in plan['projects'])):
@@ -912,7 +943,7 @@ def run(args):
         for kind in exports.ROUND:
             (exports.OUTPUT/kind).mkdir(parents=True, exist_ok=True)
         pending = destinations_first(plan,state)
-        if any(p.get('existing') for p in plan['projects']):
+        if not new_journal and any(p.get('existing') for p in plan['projects']):
             save(journal,state)
         if not pending['projects'] and state.get('preset_restored'):
             pairs(plan,state)
@@ -934,6 +965,10 @@ def run(args):
             return 0
         with WinOcr() as ocr:
             ui = CapCut(exports, ocr)
+            if new_journal:
+                if not args.qualification:
+                    ui.verify_empty_import_queue(plan)
+                save(journal,state)
             stage = 'Preparing CapCut and registering drafts'
             register(pending, ui)
             stage = 'Opening CapCut Home'

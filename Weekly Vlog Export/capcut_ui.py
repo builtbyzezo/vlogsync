@@ -195,20 +195,46 @@ class CapCut:
                 return ((projects.x+column.x)//2, title_hit.center[1])
         return title_hit.center
 
+    @staticmethod
+    def toolbar_label(screen, phrase, area):
+        for scale in (None,1,2,3,4):
+            hits = (screen.matches(phrase,area=area) if scale is None else
+                    screen.enlarged_matches(phrase,area,scale=scale))
+            if len(hits)==1:
+                return hits[0]
+            if hits:
+                break
+        raise RuntimeError(f'Unable to uniquely verify CapCut control {phrase!r} ({len(hits)} matches)')
+
+    def search_controls(self, screen):
+        projects = screen.unique('Projects')
+        toolbar = Box(screen.bounds.w//2,max(0,projects.y-27),screen.bounds.w//2,67)
+        trash = self.toolbar_label(screen,'Trash',toolbar)
+        left = trash.x+trash.w
+        if left>=screen.bounds.w:
+            raise RuntimeError('CapCut project toolbar did not fit the verified window')
+        right = Box(left,toolbar.y,screen.bounds.w-left,toolbar.h)
+        sync = self.toolbar_label(screen,'Project Sync',right)
+        scale = (sync.x-trash.x)/90
+        if not (.7<=scale<=2 and abs(sync.center[1]-trash.center[1])<=max(sync.h,trash.h)):
+            raise RuntimeError('CapCut project toolbar controls are out of alignment')
+        point = (round(trash.x-118*scale),trash.center[1])
+        if point[0]<toolbar.x:
+            raise RuntimeError('CapCut project search control is outside the verified toolbar')
+        field = Box(max(toolbar.x,trash.x-round(460*scale)),trash.y-22,
+                    trash.x-max(toolbar.x,trash.x-round(460*scale))-28,62)
+        return point,field
+
     def search(self, name):
         screen = self.home()
         for _ in range(2):
-            projects=screen.unique('Projects')
-            toolbar=Box(screen.bounds.w//2,max(0,projects.y-27),screen.bounds.w//2,67)
-            trash=screen.button('Trash',toolbar,scale=2)
-            sync=screen.button('Project Sync',toolbar,scale=2)
-            # Search and its clear button occupy the same verified toolbar slot.
-            scale = min(2, max(.75, (sync.x-trash.x)/90))
-            screen.click((round(trash.x-118*scale), trash.center[1]))
+            point,area = self.search_controls(screen)
+            screen.click(point)
             time.sleep(.35)
             screen = self.home()
-            area = Box(trash.x-round(460*scale),trash.y-22,round(430*scale),62)
             hints = screen.matches('Search projects',area=area) or screen.matches('Search',area=area)
+            if not hints:
+                hints = screen.enlarged_matches('Search projects',area) or screen.enlarged_matches('Search',area)
             if len(hints)==1:
                 break
         else:
@@ -238,6 +264,17 @@ class CapCut:
             raise RuntimeError(f'CapCut did not show one unambiguous result for {name}')
         label = result.unique('Name',area=Box(300,duration.y-15,result.bounds.w//3,50))
         return result,(label.x+50,matched[0])
+
+    def verify_empty_import_queue(self, plan):
+        if any(self.windows('Export-'+item['title']) for item in plan['projects']):
+            raise RuntimeError('An export dialog is open for this run. Reconcile the native queue first.')
+        if any(self.exporter.ROOT.glob('*/.locked')):
+            raise RuntimeError('An editor is open. Reconcile the native queue first.')
+        if self.windows('CapCut'):
+            screen = self.navigate_home()
+            for status in ('Waiting to export','Exporting','Could not finish export'):
+                if screen.matches(status):
+                    raise RuntimeError('CapCut shows export activity. Reconcile the native queue first.')
 
     def dismiss_teams_promotion(self):
         popup = user.GetForegroundWindow()

@@ -184,6 +184,8 @@ function render(s) {
         button("Cancel",async()=>{ if (await confirmAction("Cancel new submissions? The controller will preserve its current progress.")) send("cancel"); }));
     }
     if (a.status==="paused") controls.append(button("Resume",()=>send("resume")));
+    if (a.status==="error" && a.run && !a.retryable?.length)
+      controls.append(button("Resume approved run",()=>send("resume")));
     if (a.status==="error") for (const r of a.retryable ?? [])
       controls.append(button(`Retry Failed Exports · ${r.date} ${r.role}`,()=>send("retry",r)));
     if (s.issue) controls.append(

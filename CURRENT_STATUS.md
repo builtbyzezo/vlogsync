@@ -1,5 +1,9 @@
 # Current status
 
+## 1.4.2 production recovery
+
+CapCut Home search now verifies the toolbar with a full-window read and bounded OCR retries at multiple scales. Recovery verified the search on CapCut 9.8.0.4213 before submitting any render. The controller persists the queue before preparing drafts and refuses to recreate a missing journal when prior export evidence exists.
+
 ## 1.4.2 import rotation
 
 The CapCut 9.8.0.4213 qualification used one short 4K HEVC original and synthetic clips in a single native export pair. It covered both directions of quarter-turn display metadata, coded portrait without rotation metadata, coded portrait that already displays as landscape, and ordinary landscape. Both outputs filled their 16:9 canvas with the intended orientation and matched the source picture edges. They decoded at 29.97 fps with 296 frames and 9.876533 seconds of video each. The silent segment stayed silent, and the audible samples had no measured offset. The originals were referenced directly.

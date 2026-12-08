@@ -246,7 +246,8 @@ class Panel:
                 if self.live and not self.native_pilot and power!='none' and data.get('confirm_power')!=power:
                     raise ValueError('Confirm the power action for this run.')
                 return self.spawn('approve',{'review':status['review'],'power':'none' if self.native_pilot else power})
-            if name in ('resume','retry') and (mode=='paused' or name=='retry' and mode=='error') and activity.get('run'):
+            if (name in ('resume','retry') and mode in ('paused','error') and activity.get('run')
+                    and (mode=='paused' or name=='retry' or not activity.get('retryable'))):
                 return self.spawn(name,dict(run=activity['run'],role=data.get('role'),date=data.get('date'),
                                             review=activity.get('review'),power='none'))
             raise ValueError('That action is unavailable in the current operation state.')

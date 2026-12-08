@@ -2,6 +2,9 @@
 
 ## 1.4.2
 
+- Make CapCut Home project search resilient to a failed OCR pass while still requiring unique and aligned toolbar anchors.
+- Checkpoint the export queue before project preparation. Resume an approved run with its existing drafts and numbers, and require reconciliation if the queue journal is missing and earlier export evidence exists.
+
 - Rotate every supported portrait recording into landscape in the shared CapCut draft for the 1080p master and 720p proxy. The controller uses both the coded dimensions and the display matrix. A uniform scale fills the 16:9 canvas while preserving proportions.
 - Show verified completed dates, new timelines with proposed vlog numbers, and date-level exceptions separately. A formatted camera no longer makes a verified historical timeline look incomplete.
 - Record overnight decisions by recording identity. Review the two possible vlog dates in the panel, then rescan. The controller requires a current preview with resolved exceptions and matching number proposals before reserving the batch.
