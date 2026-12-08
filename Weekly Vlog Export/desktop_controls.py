@@ -185,6 +185,10 @@ class WindowDisappeared(RuntimeError):
     pass
 
 
+class WindowChanged(RuntimeError):
+    """Capture or input was stopped before a stale window could be used."""
+
+
 def rect(handle):
     out = wt.RECT()
     if not user.GetWindowRect(handle, ct.byref(out)):
@@ -304,12 +308,12 @@ class Screen:
         if not (140 <= bounds.w <= 3800 and 75 <= bounds.h <= 2500):
             raise RuntimeError('CapCut window is outside the qualified screen geometry')
         if user.GetForegroundWindow() != window:
-            raise RuntimeError('CapCut lost the foreground before its screen could be verified')
+            raise WindowChanged('CapCut lost the foreground before its screen could be verified')
         if user.IsHungAppWindow(window):
             raise RuntimeError('CapCut is not responding')
         image = capture_window(window, bounds)
         if user.GetForegroundWindow() != window or rect(window) != bounds:
-            raise RuntimeError('CapCut moved or lost the foreground during inspection')
+            raise WindowChanged('CapCut moved or lost the foreground during inspection')
         self.lines = recognizer.words(image)
         self.image = image
         self.recognizer = recognizer
@@ -370,7 +374,7 @@ class Screen:
         if not interactive_desktop():
             raise RuntimeError('The Windows input desktop is locked or unavailable. No action sent.')
         if user.GetForegroundWindow() != self.window or rect(self.window) != self.bounds:
-            raise RuntimeError('CapCut lost focus or moved before input. No action sent.')
+            raise WindowChanged('CapCut lost focus or moved before input. No action sent.')
 
     def visible_at(self, point):
         x, y = self.bounds.x + point[0], self.bounds.y + point[1]

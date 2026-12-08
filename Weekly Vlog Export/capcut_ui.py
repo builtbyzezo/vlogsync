@@ -4,7 +4,7 @@ import re
 import subprocess
 import time
 
-from desktop_controls import Box, Screen, WindowDisappeared, focused_edit, foreground, interactive_desktop, pid, process_image, rect, title, user, wait_for
+from desktop_controls import Box, Screen, WindowChanged, WindowDisappeared, focused_edit, foreground, interactive_desktop, pid, process_image, rect, title, user, wait_for
 from deployment import CAPCUT_BUILD
 
 
@@ -38,7 +38,7 @@ class CapCut:
         if user.GetForegroundWindow() == hwnd:
             return
         if not foreground(hwnd):
-            raise RuntimeError('Windows declined CapCut foreground access')
+            raise WindowChanged('Windows declined CapCut foreground access')
 
     def screen(self, hwnd):
         self.focus(hwnd)
@@ -155,13 +155,8 @@ class CapCut:
                 screen = self.screen(window)
                 if len(screen.matches('Projects'))==1 and len(screen.matches('Create project'))==1:
                     return screen
-            except WindowDisappeared:
+            except (WindowChanged,WindowDisappeared):
                 return None
-            except RuntimeError as exc:
-                fg = user.GetForegroundWindow()
-                if 'lost the foreground' in str(exc) and process_image(pid(fg)) == self.binary:
-                    return None
-                raise
             return None
         return wait_for(available, 'CapCut Home and its Projects section', seconds=85, poll=.6)
 
@@ -450,11 +445,8 @@ class CapCut:
                 return None
             try:
                 frame = self.screen(window)
-            except RuntimeError as error:
-                if ('lost the foreground' in str(error) and
-                        process_image(pid(user.GetForegroundWindow())) == self.binary):
-                    return None
-                raise
+            except (WindowChanged,WindowDisappeared):
+                return None
             self.check_warning(frame)
             return frame
         return wait_for(settled,f'the settled {expected} dialog',seconds=7)
@@ -681,15 +673,15 @@ class CapCut:
                     width = view.bounds.w//6
                     target = Box(cancel.x-width,cancel.y-21,width-14,cancel.h+42)
                     point = view.button('Back to home',target,scale=4)
-                return view,point,finished
+                view.click(point.center)
+                return (finished,)
+            except (WindowChanged,WindowDisappeared):
+                return None
             except RuntimeError as error:
-                if ('Unable to uniquely verify' in str(error) or
-                        ('moved or lost the foreground' in str(error) and
-                         process_image(pid(user.GetForegroundWindow())) == self.binary)):
+                if 'Unable to uniquely verify' in str(error):
                     return None
                 raise
-        view,point,finished = wait_for(ready,'a verified export result or Back to home control',seconds=15)
-        view.click(point.center)
+        finished, = wait_for(ready,'a verified export result or Back to home control',seconds=15)
         wait_for(lambda: not self.windows(expected),'the export dialog to close')
         # The native background-queue button already starts the Home transition.
         # Sending Editor menu input during that handoff can race the window switch.

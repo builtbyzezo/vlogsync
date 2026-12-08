@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from capcut_ui import CapCut
-from desktop_controls import Box, WindowDisappeared
+from desktop_controls import Box, WindowChanged, WindowDisappeared
 import weekly_vlog_export as weekly
 
 
@@ -68,6 +68,15 @@ class ToolbarTests(unittest.TestCase):
             user.GetForegroundWindow.return_value = 20
             self.assertEqual(self.ui.current_window('CapCut'),20)
             self.assertEqual(rect.call_count,2)
+
+    def test_home_discards_a_capture_that_lost_focus_and_rechecks_labels(self):
+        self.ui.environment_window = Mock(return_value=None)
+        self.ui.current_window = Mock(return_value=20)
+        self.ui.screen = Mock(side_effect=(WindowChanged(),self.screen))
+        self.screen.matches.side_effect = lambda label: [label] if label in ('Projects','Create project') else []
+        with patch('desktop_controls.time.sleep'):
+            self.assertIs(self.ui.await_home(),self.screen)
+        self.assertEqual(self.ui.screen.call_count,2)
 
 
 class JournalRecoveryTests(unittest.TestCase):
