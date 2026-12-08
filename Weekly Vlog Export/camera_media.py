@@ -5,10 +5,15 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 from zoneinfo import ZoneInfo
+
+
+def day_assignments_path():
+    return Path(os.environ['LOCALAPPDATA'])/'VlogSync'/'camera-day-assignments.json'
 
 
 def read_json(path,default=None):

@@ -30,6 +30,10 @@ To roll back 1.3.1, close the idle panel, restore the saved 1.3.0 qualification 
 
 To roll back 1.3.2, close the idle panel, restore the saved 1.3.1 qualification marker, and run the saved 1.3.1 launcher. Preserve the editor-handoff journal and verified final outputs.
 
+## Upgrade to 1.4.2
+
+For 1.4.2, keep the number ledger, completion bindings, `review-session.json`, and any `camera-day-assignments.json` under the existing VlogSync local state. An overnight decision remains valid for its recording identity. The landscape rule lives in the controller and uses the qualified CapCut build. Generate a new preview before approving a batch from an older release. Completed output pairs remain historical, and a partly completed timeline with incompatible legacy framing requires review before a new export can proceed.
+
 ## Verified output revisions
 
 Keep the original completion certificates and private migration overlays with the installation. A workspace revision record can link a verified current pair to a checksum-verified archival prior pair. Verify both before activation, retain the editor hold where required, and never reset the numbering ledger. Leave private bindings out of public release archives.

@@ -1,5 +1,9 @@
 # Current status
 
+## 1.4.2 import rotation
+
+The CapCut 9.8.0.4213 qualification used one short 4K HEVC original and synthetic clips in a single native export pair. It covered both directions of quarter-turn display metadata, coded portrait without rotation metadata, coded portrait that already displays as landscape, and ordinary landscape. Both outputs filled their 16:9 canvas with the intended orientation and matched the source picture edges. They decoded at 29.97 fps with 296 frames and 9.876533 seconds of video each. The silent segment stayed silent, and the audible samples had no measured offset. The originals were referenced directly.
+
 ## 1.4.1 maintenance
 
 The responsive panel and silent Chrome shortcut are included. The YouTube dialog and its batch reviews read results from the local controller response envelope. The existing private-first approval and scheduling safeguards apply.

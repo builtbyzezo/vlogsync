@@ -10,6 +10,7 @@ ROLE_DIR = {'Master': '1080p Masters', 'Proxy': '720p Editor Proxies'}
 def merge_completed(manager, source_stamp, known, versions):
     if manager is None:
         return
+    from publication_rebinding import merge_migrated
     proof_path = Path(os.environ['LOCALAPPDATA']) / 'VlogSync' / 'completion-migration-v1.json'
     if not proof_path.is_file():
         from drive_consolidation import STATE
@@ -22,6 +23,7 @@ def merge_completed(manager, source_stamp, known, versions):
                 rows = json.loads(queue.read_bytes()).get('delivery', {})
                 if any('folder_id' in row for group in rows.values() for row in group.values()):
                     raise RuntimeError('Existing server publication requires its completion binding.')
+        merge_migrated(manager,source_stamp,known,versions)
         return
     proof = json.loads(proof_path.read_bytes())
     if proof['schema'] != 1 or not proof['run'].startswith('Production-') or Path(proof['run']).name != proof['run']:
@@ -57,3 +59,5 @@ def merge_completed(manager, source_stamp, known, versions):
                 path=str(destination), signature=stamp, sha256=receipt['sha256'],
                 method='Verified permanent numbered Google Drive publication')
             versions.setdefault(day, set()).add(role)
+
+    merge_migrated(manager,source_stamp,known,versions)

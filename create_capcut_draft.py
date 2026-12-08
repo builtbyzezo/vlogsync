@@ -64,11 +64,22 @@ def canonical_display_matrix(display, width, height):
     if angle not in transforms:
         return False
     a,b,c,d,x,y = transforms[angle]
-    return entries==(a,b,0,c,d,0,x,y,1073741824)
+    return entries in ((a,b,0,c,d,0,x,y,1073741824),(a,b,0,c,d,0,0,0,1073741824))
 
 
-def probe(path, binary, *, allow_aac_tail=False, external=False, metadata=None,
-          qualified_rotations=(), allow_camera_rotation=False):
+def landscape_transform(width, height, source_rotation):
+    quarter_turn = source_rotation%180==90
+    display_width, display_height = (height,width) if quarter_turn else (width,height)
+    if display_width>=display_height:
+        return 0,1.0
+    # CapCut first fits the displayed portrait to the canvas. After turning it,
+    # compensate for that fit and uniformly fill the landscape canvas.
+    fit = min(1920/display_width,1080/display_height)
+    fill = max(1920/display_height,1080/display_width)
+    return (-90 if quarter_turn and source_rotation%360==270 else 90), fill/fit
+
+
+def probe(path, binary, *, allow_aac_tail=False, external=False, metadata=None):
     check_path(path)
     containers = ('.mp4','.mov','.m4v') if external else ('.mp4',)
     if not path.is_file() or path.suffix.lower() not in containers:
@@ -83,22 +94,27 @@ def probe(path, binary, *, allow_aac_tail=False, external=False, metadata=None,
     if len(video)!=1 or len(audio)>1 or len(video)+len(audio)!=len(doc['streams']):
         raise RuntimeError('This small test supports one video and at most one original audio track.')
     video, = video
-    display = next((s for s in video.get('side_data_list',[])
-                    if s.get('side_data_type')=='Display Matrix'),{})
-    rotation = display.get('rotation', 0)
+    displays = [s for s in video.get('side_data_list',[]) if s.get('side_data_type')=='Display Matrix']
+    if len(displays)>1:
+        raise RuntimeError(f'Multiple camera display matrices: {path.name}')
+    display = displays[0] if displays else {}
+    source_rotation = display.get('rotation', 0)
+    width, height = video['width'], video['height']
+    rotation, scale = landscape_transform(width,height,source_rotation)
     rate = Fraction(video['avg_frame_rate'])
-    if (int(video['start_pts'])!=0 or video['width']*9!=video['height']*16
+    if (int(video['start_pts'])!=0
+            or (not rotation and width*9!=height*16 and width*16!=height*9)
             or video.get('sample_aspect_ratio') not in (('1:1',None) if external else ('1:1',))
             or (not external and rate!=RATE)):
         raise RuntimeError(f'Clip has an unsupported timebase or aspect ratio: {path.name}')
-    tag = int(video.get('tags',{}).get('rotate',rotation))
-    if tag%360!=rotation%360 or (display and not canonical_display_matrix(display,video['width'],video['height'])):
+    tag = int(video.get('tags',{}).get('rotate',source_rotation))
+    if tag%360!=source_rotation%360 or (display and not canonical_display_matrix(display,width,height)):
         raise RuntimeError(f'Conflicting or non-orthogonal camera display metadata: {path.name}')
-    if rotation and (external or video.get('codec_name')!='hevc'
-                     or (video['width'],video['height'])!=(1920,1080)
-                     or tuple(video.get(key) for key in ('color_space','color_transfer','color_primaries'))!=('bt709',)*3
-                     or not (allow_camera_rotation or display.get('displaymatrix') in qualified_rotations)):
-        raise RuntimeError(f'Camera display matrix has not been qualified: {path.name}')
+    if (source_rotation or rotation) and (video.get('codec_name') not in ('hevc','h264')
+            or video.get('pix_fmt') not in ('yuv420p','yuvj420p','yuv420p10le')
+            or video.get('color_transfer') in ('smpte2084','arib-std-b67')
+            or video.get('color_primaries')=='bt2020'):
+        raise RuntimeError(f'Unqualified rotated video format: {path.name}')
     if external:
         if (video.get('codec_name') not in ('h264','hevc')
                 or video.get('pix_fmt') not in ('yuv420p','yuvj420p')
@@ -124,10 +140,11 @@ def probe(path, binary, *, allow_aac_tail=False, external=False, metadata=None,
         duration = round(container*1_000_000)
     clip = dict(path=path.as_posix(), name=path.name, duration=duration,
                 frames=int(video['nb_frames']), width=video['width'], height=video['height'],
-                has_audio=bool(audio), rotation=0, stamp=before)
+                has_audio=bool(audio), rotation=rotation, stamp=before)
     if rotation:
-        # CapCut interprets the source display matrix. An editor rotation would apply a second turn.
-        clip['source_rotation'] = rotation
+        clip['scale'] = scale
+    if source_rotation:
+        clip['source_rotation'] = source_rotation
     return clip
 
 
@@ -141,6 +158,22 @@ def remap(obj, ids):
             ids[obj]=uid()
         return ids[obj]
     return obj
+
+
+def apply_landscape_transform(segment, source):
+    clip = segment['clip']
+    clip['rotation'] = source['rotation']
+    scale = source.get('scale',1.0)
+    clip['scale'].update(x=scale,y=scale)
+    if 'uniform_scale' in segment:
+        segment['uniform_scale']['value'] = scale
+
+
+def matches_transform(segment, source):
+    transform = segment['clip']
+    scale = source.get('scale',1.0)
+    return (abs((transform['rotation']-source['rotation']+180)%360-180)<1e-4
+            and all(abs(transform['scale'][axis]-scale)<1e-4 for axis in ('x','y')))
 
 
 def prepare(root, camera, binary, work, names, title, *, keep_order=False, allow_aac_tail=False,
@@ -203,12 +236,14 @@ def prepare(root, camera, binary, work, names, title, *, keep_order=False, allow
         video['material_name']=clip['name']
         segment.update(source_timerange=dict(start=0,duration=clip['duration']),
                        target_timerange=dict(start=cursor,duration=clip['duration']))
+        apply_landscape_transform(segment,clip)
         base['materials']['videos'].append(video)
         track['segments'].append(segment)
         mini=remap(mini_model['mini_draft_data']['segments'][0],ids)
         mini['material'].update(fields)
         mini['source_time_range'].update(segment['source_timerange'])
         mini['target_time_range'].update(segment['target_timerange'])
+        apply_landscape_transform(mini,clip)
         mini_segments.append(mini)
         bin_rows.append(dict(meta_material,id=uid(),file_Path=clip['path'],extra_info=clip['name'],
                              duration=clip['duration'],width=clip['width'],height=clip['height'],
@@ -216,6 +251,7 @@ def prepare(root, camera, binary, work, names, title, *, keep_order=False, allow
         maps.append(dict(short_id=str(1000+index),uuid=segment['id']))
         cursor+=clip['duration']
 
+    base['canvas_config'].update(ratio='16:9',width=1920,height=1080)
     base.update(id=timeline_id,duration=total,fps=float(RATE),tracks=[track],color_space=0)
     meta.update(draft_id=draft_id,draft_name=title,draft_fold_path=folder,
                 draft_root_path=str(root),tm_draft_create=now,tm_draft_modified=now,tm_duration=total,
@@ -227,6 +263,7 @@ def prepare(root, camera, binary, work, names, title, *, keep_order=False, allow
     layout=read(blank/'timeline_layout.json')
     layout['dockItems'][0]['timelineIds']=[timeline_id]
     mini=mini_blank['mini_draft_data']
+    mini['draft']['canvas_config'].update(ratio=2,width=1920,height=1080)  # CapCut's mini-draft value for 16:9.
     mini['draft'].update(id=timeline_id,duration=total,fps=float(RATE),color_space=0,
                          tracks=[dict(attribute=track['attribute'],id=track_id,segments=[s['id'] for s in track['segments']])])
     mini['header'].update(draft_id=timeline_id,timestamp=now//1_000_000,timestamp_ms=now//1000)
@@ -274,13 +311,16 @@ def verify(project_dir,state):
     assert len(content['materials']['videos'])==len(track['segments'])==len(state['clips'])>0
     timeline_dir=project_dir/'Timelines'/timeline
     mini=read(timeline_dir/'attachment/patch/mini_draft.json')['mini_draft_data']
+    assert all((canvas['width'],canvas['height'],canvas['ratio'])==(1920,1080,ratio)
+               for canvas,ratio in ((content['canvas_config'],'16:9'),(mini['draft']['canvas_config'],2)))
     ids_in_order=[item['id'] for item in track['segments']]
     assert mini['draft']['id']==mini['header']['draft_id']==timeline
     assert mini['draft']['tracks'][0]['segments']==ids_in_order
     assert [item['id'] for item in mini['segments']]==ids_in_order
     assert [item['material']['path'] for item in mini['segments']]==[clip['path'] for clip in state['clips']]
     position=0
-    for segment,clip,bin_item in zip(track['segments'],state['clips'],meta['draft_materials'][0]['value'],strict=True):
+    for segment,mini_segment,clip,bin_item in zip(track['segments'],mini['segments'],state['clips'],
+                                                  meta['draft_materials'][0]['value'],strict=True):
         video=resources[segment['material_id']]
         assert all(video[key]==clip[key] for key in ('path','duration','width','height','has_audio'))
         assert bin_item['file_Path']==clip['path'] and Path(clip['path']).is_file()
@@ -288,7 +328,8 @@ def verify(project_dir,state):
         span=clip['duration']
         assert segment['source_timerange']==dict(start=0,duration=span)
         assert segment['target_timerange']==dict(start=position,duration=span)
-        assert segment['speed']==1 and segment['volume']==1 and segment['clip']['rotation']==clip['rotation']
+        assert segment['speed']==1 and segment['volume']==1
+        assert matches_transform(segment,clip) and matches_transform(mini_segment,clip)
         assert all(ref in resources for ref in segment['extra_material_refs'])
         position+=span
     assert position==content['duration']==meta['tm_duration']==state['entry']['tm_duration']

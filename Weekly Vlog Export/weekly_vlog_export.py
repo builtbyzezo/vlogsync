@@ -35,6 +35,7 @@ from contextlib import ExitStack
 
 MAX_JOBS = 5
 RESTART = 75
+ORIENTATION_POLICY = 'landscape-v1'
 CURRENT_LOG = None
 DRIVE_PROOF = HOME/'drive-publication-evidence.json'
 CAMERA_AUDIT = HOME/'camera-reconciliation.json'
@@ -48,13 +49,12 @@ if PILOT_WORKSPACE:
     PRODUCTION_OUTPUT = PILOT_WORKSPACE.parent/'Scratch'
     exports.REVIEW = PILOT_WORKSPACE/'review-session.json'
 MANAGER_ROOT = None
-CAMERA_ROTATION_QUALIFIED = False
 
 
 def configure_production():
     if not PILOT_WORKSPACE:
         require_ready()
-    global MANAGER_ROOT, DRIVE_PROOF, CAMERA_AUDIT, CAMERA_ROTATION_QUALIFIED
+    global MANAGER_ROOT, DRIVE_PROOF, CAMERA_AUDIT
     MANAGER_ROOT, config = deployment.locate()
     if PILOT_WORKSPACE and (MANAGER_ROOT != PILOT_WORKSPACE or config != {
         'workspace':'weekly-vlog-export-disposable-pilot', 'extra_footage':'Extra Footage'}):
@@ -64,10 +64,6 @@ def configure_production():
         raise RuntimeError('The configured Extra Footage folder is unavailable')
     DRIVE_PROOF = MANAGER_ROOT/'Records'/'drive-publication-evidence.json'
     CAMERA_AUDIT = MANAGER_ROOT/'Records'/'camera-reconciliation.json'
-    evidence = camera.read_json(MANAGER_ROOT/'Records'/'rotation-evidence.json',{})
-    CAMERA_ROTATION_QUALIFIED = (evidence.get('status')=='qualified'
-                                 and evidence.get('version')==deployment.CAPCUT_BUILD
-                                 and {c.get('source_rotation',0)%360 for c in evidence.get('sources',[])}=={90,180})
 
 
 def publication_path(path):
@@ -265,8 +261,10 @@ def weekly_publications():
                         f'{item.get("output_stem",date)} - {role}.mp4')
                 expected = PRODUCTION_OUTPUT/role/name
                 if (path==expected or path==Path(record.get('reused_from',''))) and path.is_file() and exports.draft.source_stamp(path)==record['signature']:
-                    known.setdefault(tuple(item['identities']),{}).setdefault(role,dict(
-                        path=str(path),signature=record['signature'],method='Verified Weekly Vlog Export receipt'))
+                    proof = dict(path=str(path),signature=record['signature'],method='Verified Weekly Vlog Export receipt')
+                    if plan.get('orientation_policy'):
+                        proof['orientation_policy'] = plan['orientation_policy']
+                    known.setdefault(tuple(item['identities']),{}).setdefault(role,proof)
                     versions.setdefault(date,set()).add(role)
     if not PILOT_WORKSPACE:
         merge_completed(MANAGER_ROOT, exports.draft.source_stamp, known, versions)
@@ -292,31 +290,56 @@ def choose_groups(folder, args):
     if len(saved) != len(review['groups']):
         raise RuntimeError('Multiple saved groups use one vlog date. Review that date before exporting.')
     source = {Path(c['path']).name: c for g in saved.values() for c in g['clips']}
-    changed_saved = {day for day,g in saved.items() for c in g['clips']
-                     if not (folder/Path(c['path']).name).is_file()
-                     or camera.sampled_id(folder/Path(c['path']).name)!=c['identity']}
+    missing_saved, changed_saved = set(), set()
+    for day, group in saved.items():
+        for clip in group['clips']:
+            path = folder/Path(clip['path']).name
+            if not path.is_file():
+                missing_saved.add(day)
+            elif camera.sampled_id(path)!=clip['identity']:
+                changed_saved.add(day)
     def included(day):
         return (not args.start or args.start<=day) and (not args.end or day<=args.end)
 
     groups = {day: list(g['clips']) for day, g in saved.items() if included(day)}
     discovered = [p for p in camera.discover_videos(folder)
                   if p.parent==folder and re.fullmatch(r'VID_\d{8}_\d{6}_\d+\.mp4',p.name)]
-    candidates = [p for p in discovered if p.name not in source
-                  and included(dt.date.fromisoformat(p.name[4:12]).isoformat())]
-    new = [camera.parse_clip(p, ffprobe=str(exports.PROBE), cfg=cfg) for p in candidates]
-    held = [(day,'A saved source is missing or its identity has changed') for day in sorted(changed_saved) if included(day)]
+    candidates = sorted(p for p in discovered if p.name not in source)
+    day_assignments = {} if PILOT_WORKSPACE else camera.read_json(camera.day_assignments_path(),{})
+    new, overnight = [], []
+    held = [(day,'A camera file with a saved name has a different recording identity')
+            for day in sorted(changed_saved) if included(day)]
+    for path in candidates:
+        try:
+            new.append(camera.parse_clip(path, ffprobe=str(exports.PROBE), cfg=cfg))
+        except (RuntimeError,OSError,ValueError,KeyError,subprocess.SubprocessError) as error:
+            named = camera.filename_time(path)
+            day = named.date().isoformat() if named else 'unknown date'
+            if day=='unknown date' or included(day):
+                held.append((day,f'{path.name}: {error}'))
+    new_days = {clip.start.date().isoformat() for clip in new}
+    additions_by_day = {}
     for group in camera.daily_groups(new):
-        day = group.clips[0].start.date().isoformat()
-        if not included(day):
-            held.append((day, 'Camera timestamp correction moved a recording outside the requested dates'))
-            continue
-        previous = (dt.date.fromisoformat(day)-dt.timedelta(days=1)).isoformat()
-        if (any(c.start.hour < 4 for c in group.clips) and (previous in saved or previous in groups or
-                any(c.start.date().isoformat()==previous for c in new))):
-            held.append((day, 'New after-midnight recording near another vlog day'))
-            continue
-        additions = [dict(path=str(c.path), start=c.start.isoformat(), identity=c.identity)
-                     for c in group.clips]
+        physical = group.clips[0].start.date().isoformat()
+        previous = (group.clips[0].start.date()-dt.timedelta(days=1)).isoformat()
+        for clip in group.clips:
+            day = physical
+            if clip.start.hour<4 and (previous in saved or previous in new_days):
+                assignment = day_assignments.get(clip.path.name)
+                if (assignment and assignment.get('identity')==clip.identity
+                        and assignment.get('date') in (previous,physical)):
+                    day = assignment['date']
+                else:
+                    if included(previous) or included(physical):
+                        overnight.append(dict(name=clip.path.name,identity=clip.identity,dates=[previous,physical]))
+                    for near in (previous,physical):
+                        if included(near):
+                            held.append((near,f'{clip.path.name}: confirm overnight membership ({previous} or {physical})'))
+                    continue
+            if included(day):
+                additions_by_day.setdefault(day,[]).append(
+                    dict(path=str(clip.path), start=clip.start.isoformat(), identity=clip.identity))
+    for day, additions in sorted(additions_by_day.items()):
         historical = groups.get(day, [])
         order = [row['start'] for row in [*historical, *additions]]
         if order != sorted(order) or any(x['start'] in {c['start'] for c in historical} for x in additions):
@@ -352,7 +375,7 @@ def choose_groups(folder, args):
     keep_known,keep_claims = reconciled_keep()
     capcut_masters = audited_capcut_masters()
     weekly_known,weekly_versions = weekly_publications()
-    pending = []
+    pending, completed = [], []
     for day, clips in sorted(groups.items()):
         if any(day == issue[0] for issue in held):
             continue
@@ -375,14 +398,17 @@ def choose_groups(folder, args):
         if 'Master' not in existing and 'Master' not in ambiguous and identities in capcut_masters:
             existing['Master'] = capcut_masters[identities]
         if set(existing)==set(exports.ROUND):
-            event(f'{day}: existing recognized Process Vlogs master and proxy; skipped')
+            completed.append(day)
+            event(f'{day}: verified master and proxy; skipped')
+        elif day in missing_saved:
+            held.append((day,'Saved camera recordings are missing and the full timeline has no verified master and proxy'))
         elif ambiguous:
             held.append((day,'Existing '+', '.join(sorted(ambiguous))+' requires identity verification'))
         else:
             if day in changed and (prior or day in weekly_versions):
                 event(f'{day}: Extra Footage changes the timeline; existing version stays protected.')
             pending.append((day, clips, existing, day in changed, sorted(set(prior)|weekly_versions.get(day,set()))))
-    return pending, held
+    return pending, held, completed, overnight
 
 
 def camera_check(plan):
@@ -403,8 +429,9 @@ def camera_check(plan):
 
 def build_plan(args, output):
     folder = camera_path()
-    groups, held = choose_groups(folder, args)
+    groups, held, completed, overnight = choose_groups(folder, args)
     projects = []
+    held_recording_counts = {}
     if shutil.disk_usage(Path.home()/'Videos').free < 12*1024**3:
         raise RuntimeError('Less than 12 GiB is free on the output volume')
     for day, clips, existing, changed, prior in groups:
@@ -417,12 +444,17 @@ def build_plan(args, output):
                     raise RuntimeError('Recording identity changed since selection')
                 clips_found.append(clip['media'] if clip.get('external') else
                                    exports.draft.probe(path,exports.PROBE,allow_aac_tail=True,
-                                                       metadata=clip.get('doc'),
-                                                       allow_camera_rotation=CAMERA_ROTATION_QUALIFIED))
+                                                       metadata=clip.get('doc')))
             except (RuntimeError,OSError,ValueError,KeyError,ZeroDivisionError,subprocess.SubprocessError) as error:
                 problems.append(f'{path.name}: {error}')
+        if any(clip['rotation'] for clip in clips_found):
+            incompatible = sorted(role for role, proof in existing.items()
+                                  if proof.get('orientation_policy')!=ORIENTATION_POLICY)
+            if incompatible:
+                problems.append('Existing '+', '.join(incompatible)+' needs review for landscape framing')
         if problems:
             held.extend((day,reason) for reason in problems)
+            held_recording_counts[day] = len(clips)
             continue
         ids = [c['identity'] for c in clips]
         revision = hashlib.sha256(exports.draft.encode(ids)).hexdigest()[:10] if changed else ''
@@ -433,7 +465,9 @@ def build_plan(args, output):
                              existing=existing,previous_version_roles=prior,
                              external_count=sum(bool(c.get('external')) for c in clips)))
     return dict(camera=str(folder),extra_folder=str(extra_footage.ROOT),
-                projects=projects, output=str(output), held=held,created=time.time(),mode='weekly',
+                projects=projects, output=str(output), held=sorted(set(held)),completed=completed,
+                held_recording_counts=held_recording_counts,overnight=overnight,
+                created=time.time(),mode='weekly',orientation_policy=ORIENTATION_POLICY,
                 first_date=args.start,last_date=args.end)
 
 
@@ -454,6 +488,10 @@ def register(plan, ui):
             if recorded[name]['draft_id'] != data['entry']['draft_id']:
                 raise RuntimeError(f'Existing draft identity changed: {name}')
             existing = exports.draft.read(target/'draft_content.json')
+            if plan.get('orientation_policy')==ORIENTATION_POLICY:
+                canvas = existing['canvas_config']
+                if (canvas['width'],canvas['height'],canvas['ratio'])!=(1920,1080,'16:9'):
+                    raise RuntimeError(f'Existing draft landscape canvas changed: {name}')
             media = {c['id']: c['path'] for c in existing['materials']['videos']}
             segments = [s for t in existing['tracks'] if t['type']=='video' for s in t['segments']]
             if [Path(media[s['material_id']]) for s in segments] != [Path(c['path']) for c in entry['sources']]:
@@ -471,8 +509,8 @@ def register(plan, ui):
                 if (source['start'] != 0 or target['start'] != previous or
                         not any(abs(source['duration']-span)<=1 and abs(target['duration']-span)<=1
                                 for span in safe_spans) or segment.get('speed')!=1 or segment.get('volume')!=1
-                        or segment['clip'].get('rotation')!=clip['rotation']):
-                    raise RuntimeError(f'Existing draft timing changed: {name}')
+                        or not exports.draft.matches_transform(segment,clip)):
+                    raise RuntimeError(f'Existing draft timing or framing changed: {name}')
                 previous += target['duration']
         else:
             remaining.append((entry, work))
@@ -751,8 +789,11 @@ def destinations_first(plan,state):
 
 
 def reviewed_selection(plan):
-    return {key:plan.get(key) for key in ('camera','extra_folder','output',
-                                          'first_date','last_date','projects','held')}
+    selected = {key:plan.get(key) for key in ('camera','extra_folder','output',
+                                              'first_date','last_date','projects','held')}
+    if 'orientation_policy' in plan:
+        selected['orientation_policy'] = plan['orientation_policy']
+    return selected
 
 
 def reviewed_sources(plan):
@@ -763,11 +804,15 @@ def reviewed_sources(plan):
     return selection
 
 
-def reserve_numbered(first_plan):
+def reserve_numbered(first_plan, proposed_numbers):
+    if first_plan['held']:
+        raise RuntimeError('Resolve the import exceptions before reserving this chronological batch.')
     ledger_path = MANAGER_ROOT/'Configuration'/'numbering.json'
     ledger = numbering.read(ledger_path)
     assigned = {row['number'] for row in ledger['assignments']}
     plan = dict(first_plan, projects=numbering.bind(first_plan['projects'],ledger,reserve=True))
+    if {item['date']:item['vlog_number'] for item in plan['projects']}!=proposed_numbers:
+        raise RuntimeError('Vlog numbers changed since the preview. Scan again before approving.')
     from filesystem_delivery import check_numbers
     numbers = sorted(item['vlog_number'] for item in plan['projects'] if item['vlog_number'] not in assigned)
     if numbers:
@@ -999,10 +1044,20 @@ def preview(args):
         verify_idle_renderer()
         plan = build_plan(args,PRODUCTION_OUTPUT)
         ledger = numbering.read(MANAGER_ROOT/'Configuration'/'numbering.json')
-        try:
-            plan['projects'] = numbering.bind(plan['projects'],ledger)
-        except RuntimeError as error:
-            event(f'Numbering needs review before this preview can be executed: {error}')
+        anchor = ledger['last_assigned']
+        dates = {item['date'] for item in plan['projects']}
+        dates.update(day for day,_ in plan['held'] if re.fullmatch(r'\d{4}-\d{2}-\d{2}',day)
+                     and (not anchor['recording_date'] or day>anchor['recording_date']))
+        reservations = {row['recording_date']:row['number'] for row in ledger['assignments']}
+        next_number = anchor['number']
+        proposed = {}
+        for day in sorted(dates):
+            if day in reservations:
+                proposed[day] = reservations[day]
+            else:
+                next_number += 1
+                proposed[day] = next_number
+        plan['proposed_numbers'] = proposed
         save(PRODUCTION_PREVIEW,plan)
     for item in plan['projects']:
         needed = [role for role in exports.ROUND if role not in item['existing']]
@@ -1064,7 +1119,7 @@ def main():
                 plan = build_plan(args,PRODUCTION_OUTPUT)
                 if reviewed_sources(plan)!=reviewed_sources(baseline):
                     raise RuntimeError('The latest sources or verified outputs no longer match the reviewed batch')
-                reserve_numbered(plan)
+                reserve_numbered(plan,baseline.get('proposed_numbers'))
             elif args.set_last_number:
                 if PILOT_WORKSPACE:
                     raise RuntimeError('The disposable ledger anchor is fixed.')

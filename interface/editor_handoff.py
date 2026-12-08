@@ -80,6 +80,11 @@ def inventory(panel):
                 files[role]=dict(path=str(path),sha256=tx['sha256'])
             if len(files)==2:
                 result[n]=dict(n=n,date=day,files=files)
+    from publication_rebinding import migrated_pair
+    migrated=migrated_pair(panel.root,w.exports.draft.source_stamp)
+    if migrated:
+        number,day,_,files=migrated
+        result[number]=dict(n=number,date=day,files=files)
     from revision_completion import editor_held
     return {n: row for n,row in result.items() if not editor_held(panel.root.parent,n)}
 
@@ -87,6 +92,20 @@ def inventory(panel):
 def confirmed(panel, number):
     if not panel.live:
         return number==281
+    for current,alias in read(store(panel),{}).items():
+        project = alias.get('submitted_project')
+        prior = project_number(project) if project else None
+        if prior is None or (number!=prior and str(number)!=current):
+            continue
+        if (not alias.get('date') or alias.get('state') not in
+                ('submitted','downloaded','review','approved','publishing','exported','triggered','returned')):
+            continue
+        receipt=read(panel.root/'Records/Phase 3 Qualification'/f'Vlog {prior} editor handoff.json',{})
+        if (receipt.get('status')!='Confirmed manual submission' or receipt.get('recording_date')!=alias['date']
+                or receipt.get('draft_id')!=alias.get('submitted_draft_id')
+                or receipt.get('proxy_sha256')!=alias.get('files',{}).get('Proxy',{}).get('sha256')):
+            raise ValueError('The migrated editor submission identity is inconsistent.')
+        return str(number)==current
     receipt=read(panel.root/'Records/Phase 3 Qualification'/f'Vlog {number} editor handoff.json',{})
     return receipt.get('status')=='Confirmed manual submission' and receipt.get('project')==f'Vlog {number}'
 
@@ -215,9 +234,12 @@ def discover_historical(panel, state, entries, known):
     archive=read(panel.root/'Records/Historical Drive archive inventory.json',{}).get('files',[])
     historical=w.numbering.read(panel.ledger)['observed_through']
     destinations=folders(w)
+    aliases={project_number(row['submitted_project']) for row in state.values() if row.get('submitted_project')}
     for entry in entries:
         name=entry.get('draft_name','')
         n=project_number(name)
+        if n in aliases:
+            continue
         if not n or name.casefold().endswith('-copy') or entry.get('draft_cloud_last_action_download') is not True:
             continue
         if str(n) in state and state[str(n)]['state']!='history-held':
@@ -441,14 +463,20 @@ def retrieve(panel,row,name,copy_name):
     w=engine(panel)
     root=w.exports.ROOT
     original,record=local_draft(root,name)
-    if project_number(name)!=row['n'] or name.casefold().endswith('-copy'):
+    expected_number=project_number(row['submitted_project']) if row.get('submitted_project') else row['n']
+    if project_number(name)!=expected_number or name.casefold().endswith('-copy'):
         raise ValueError('The returned project does not match the selected vlog.')
     if record.get('draft_cloud_last_action_download') is not True:
         raise ValueError('The local registry does not identify this project as a completed download.')
     if (original/'.locked').exists():
         raise ValueError('Close the returned project before preparing the working copy.')
     original_doc=read(original/'draft_content.json')
-    source_proxy,videos=media_binding(original,original_doc,allow_missing=row.get('historical',False))
+    alias_title=row.get('submitted_project')
+    source_proxy,videos=media_binding(original,original_doc,allow_missing=row.get('historical',False) and not alias_title)
+    if alias_title and not source_proxy.is_file():
+        raise ValueError('The legacy return needs its verified proxy before it can be matched.')
+    if alias_title and row.get('cloud_entry_id') and record.get('tm_draft_cloud_entry_id')!=row['cloud_entry_id']:
+        raise ValueError('The cloud return identity differs from the recorded submission.')
     if source_proxy.is_file():
         require_hash(source_proxy,row['files']['Proxy']['sha256'])
     proof=store(panel).parent/('Returned-'+record['draft_id'])
@@ -523,11 +551,12 @@ def title(value):
 
 def returned_matches(row, catalog):
     expected_cloud = row.get('cloud_entry_id')
+    expected_number=project_number(row['submitted_project']) if row.get('submitted_project') else row['n']
     matches = []
     for entry in catalog:
         name = entry.get('draft_name','')
         if (entry.get('draft_cloud_last_action_download') is True
-                and project_number(name)==row['n'] and not name.casefold().endswith('-copy')
+                and project_number(name)==expected_number and not name.casefold().endswith('-copy')
                 and (not expected_cloud or entry.get('tm_draft_cloud_entry_id') == expected_cloud)):
             matches.append(name)
     return sorted(set(matches))
@@ -545,12 +574,13 @@ def retrieval_selection(state, entries, picks):
     if not isinstance(picks,list) or not 1<=len(picks)<=20:
         raise ValueError('Select up to 20 returned projects.')
     jobs={}
+    aliases={project_number(row['submitted_project']) for row in state.values() if row.get('submitted_project')}
     for pick in picks:
         n=pick['n']
         row=state.get(str(n),{})
         if type(n) is not int or row.get('state') not in RETURN_STATES or n in jobs:
             raise ValueError('Select an exact confirmed submission once.')
-        matches=returned_matches(row,entries)
+        matches=returned_matches(row,entries) if row.get('submitted_project') or n not in aliases else []
         name=pick.get('returned')
         if not name and len(matches)==1:
             name=matches[0]
@@ -614,8 +644,9 @@ def record_new_pairs(panel, numbers):
 
 
 def eligible_returns(state, entries):
+    aliases={project_number(row['submitted_project']) for row in state.values() if row.get('submitted_project')}
     return [{'n':row['n']} for row in state.values()
-            if row['state'] in RETURN_STATES and not row.get('retrieval_error')
+            if (row.get('submitted_project') or row['n'] not in aliases) and row['state'] in RETURN_STATES and not row.get('retrieval_error')
             and len(returned_matches(row,entries))==1]
 
 
@@ -698,7 +729,8 @@ def action(panel,name,data):
                 except (OSError,ValueError):
                     pass
             if row['state'] in RETURN_STATES:
-                row['local_returns']=returned_matches(row,entries)
+                aliases={project_number(item['submitted_project']) for item in state.values() if item.get('submitted_project')}
+                row['local_returns']=returned_matches(row,entries) if row.get('submitted_project') or row['n'] not in aliases else []
         return {'rows':listed,'space':settings(panel)}
     if name=='editor-sync':
         picks=eligible_returns(state,catalog(panel))

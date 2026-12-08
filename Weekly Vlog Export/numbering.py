@@ -24,6 +24,12 @@ def read(path):
             or any(not re.fullmatch(r'[a-f0-9]{64}',value) for value in fingerprints)
             or any(row['number']==anchor['number'] and row['recording_date']!=anchor['recording_date'] for row in rows)):
         raise RuntimeError('Duplicate or inconsistent vlog numbering. Review the ledger before exporting.')
+    archival=ledger.get('archival_reservations',{})
+    if (not isinstance(archival,dict) or any(
+            date.fromisoformat(day).isoformat()!=day or day in days or type(n) is not int
+            or not ledger['observed_through']<n<=anchor['number'] or n in numbers
+            for day,n in archival.items()) or len(set(archival.values()))!=len(archival)):
+        raise RuntimeError('Invalid historical archive numbering reservations.')
     return ledger
 
 
@@ -38,6 +44,8 @@ def bind(projects, ledger, *, reserve=False):
     numbered = []
     for item in sorted(projects,key=lambda item:item['date']):
         day, identity = item['date'],fingerprint(item['identities'])
+        if day in ledger.get('archival_reservations',{}):
+            raise RuntimeError('An archival vlog already owns this date. Reconcile its footage before exporting.')
         row = by_day.get(day)
         if row:
             if row['ordered_identity_sha256']!=identity:

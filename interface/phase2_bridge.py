@@ -20,8 +20,8 @@ def execute(panel, action, payload):
         result=command(panel,cli,'--preview')
         if result.returncode:
             raise ValueError('Preview held. Check the camera, sources and destination and try again.')
-        completed=sum('master and proxy; skipped' in line for line in result.stdout.splitlines())
-        state.update(status='review',review=sealed(panel.preview),existing_pairs=completed,message='Review the dates before preparing exports.')
+        state.pop('existing_pairs',None)
+        state.update(status='review',review=sealed(panel.preview),message='Review the dates before preparing exports.')
         atomic(panel.state,state)
         return
     if action=='approve':

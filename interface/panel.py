@@ -22,7 +22,7 @@ sys.path.insert(0, str(ENGINE))
 import numbering
 from wve_safety import atomic, diagnostic
 
-VERSION = '1.4.1'
+VERSION = '1.4.2'
 ROLES = ('Master', 'Proxy')
 NAMES = {'extra':'Extra Footage','master':'1080p Master Vlogs',
          'proxy':'720p Editor Proxies','edited':'Edited Videos'}
@@ -105,8 +105,14 @@ class Panel:
         settings = read(self.config,{})
         folders = self.folders()
         p = read(self.preview,{}) if s['status']=='review' else {}
+        proposed = p.get('proposed_numbers',{})
         projects = [{k:i.get(k) for k in ('date','clips','vlog_number','external_count')}
+                    | {'proposed_number':proposed.get(i['date'])}
+                    | {'landscape_count':sum(bool(c.get('rotation')) for c in i.get('sources',[]))}
                     | {'missing':[r for r in ROLES if r not in i.get('existing',{})]} for i in p.get('projects',[])]
+        exceptions = {}
+        for day, reason in p.get('held',[]):
+            exceptions.setdefault(day,[]).append(reason)
         current = numbering.status(numbering.read(self.ledger))
         run = s.get('run')
         if self.live and isinstance(run,str) and RUN.fullmatch(run):
@@ -125,7 +131,11 @@ class Panel:
                               ('operation','vlog_numbers','journal_exists','export_states','capcut_windows')
                               if key in report})
         return dict(version=VERSION, demo=not self.live,camera=connected,activity=s,numbering=current,
-                    projects=projects, held=[i[0] for i in p.get('held',[])],
+                    projects=projects, completed_dates=p.get('completed',[]),
+                    overnight=[{k:row[k] for k in ('name','dates')} for row in p.get('overnight',[])],
+                    held=[dict(date=day,reasons=reasons,proposed_number=proposed.get(day),
+                               clips=p.get('held_recording_counts',{}).get(day))
+                          for day,reasons in sorted(exceptions.items())],
                     review=s.get('review'),settings=settings,
                     native_pilot=self.native_pilot, folders={key:{'path':str(path),'available':path.is_dir()} for key,path in folders.items()},
                     free_gib=round(shutil.disk_usage(self.root).free/1024**3),
@@ -208,7 +218,26 @@ class Panel:
                 return
             if name=='scan' and (mode in ('ready','review','complete') or mode=='error' and not activity.get('run')):
                 return self.spawn('scan',{})
+            if name=='assign-overnight' and mode=='review' and self.live and not self.native_pilot:
+                if data.get('review')!=status['review'] or sealed(self.preview)!=status['review']:
+                    raise ValueError('The preview changed. Scan again before assigning a recording.')
+                plan = read(self.preview,{})
+                choice = next((row for row in plan.get('overnight',[]) if row['name']==data.get('name')),None)
+                day = data.get('date')
+                if not choice or day not in choice['dates']:
+                    raise ValueError('Choose one of the two reviewed dates for this recording.')
+                from camera_media import day_assignments_path, sampled_id
+                source = Path(plan['camera'])/choice['name']
+                if sampled_id(source)!=choice['identity']:
+                    raise ValueError('The camera recording changed. Scan again.')
+                path = day_assignments_path()
+                decisions = read(path,{})
+                decisions[choice['name']] = dict(date=day,identity=choice['identity'])
+                atomic(path,decisions)
+                return self.spawn('scan',{})
             if name=='approve' and mode=='review' and status['projects']:
+                if status['held']:
+                    raise ValueError('Resolve the import exceptions before approving the chronological batch.')
                 if data.get('review')!=status['review'] or sealed(self.preview)!=status['review']:
                     raise ValueError('The preview changed. Scan again before approving.')
                 if any(not r['available'] for k,r in status['folders'].items() if k in ('master','proxy')):

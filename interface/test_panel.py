@@ -70,6 +70,34 @@ class PanelTests(unittest.TestCase):
             atomic(panel.state, {'status': 'review', 'run': None})
             self.assertEqual(panel.status()['activity']['status'], 'review')
 
+    def test_overnight_choice_is_saved_only_against_the_current_recording_and_review(self):
+        from camera_media import sampled_id
+        from panel import atomic, sealed
+        root = self.panel.root
+        self.panel.live = True
+        source = root/'VID_20300404_001000_001.mp4'
+        source.write_bytes(b'original')
+        identity = sampled_id(source)
+        record = dict(name=source.name,identity=identity,dates=['2030-04-03','2030-04-04'])
+        atomic(self.panel.preview,dict(camera=str(root),overnight=[record]))
+        review = sealed(self.panel.preview)
+        decision = root/'day-assignments.json'
+        request = dict(name=source.name,date=record['dates'][0])
+        with (patch.object(self.panel,'guard'),
+              patch.object(self.panel,'status',return_value=dict(activity={'status':'review'},review=review)),
+              patch.object(self.panel,'spawn') as spawn,
+              patch('camera_media.day_assignments_path',return_value=decision)):
+            with self.assertRaisesRegex(ValueError,'preview changed'):
+                self.panel.action('assign-overnight',dict(request,review='outdated'))
+            source.write_bytes(b'replaced')
+            with self.assertRaisesRegex(ValueError,'camera recording changed'):
+                self.panel.action('assign-overnight',dict(request,review=review))
+            self.assertFalse(decision.exists())
+            source.write_bytes(b'original')
+            self.panel.action('assign-overnight',dict(request,review=review))
+        spawn.assert_called_once_with('scan',{})
+        self.assertEqual(json.loads(decision.read_bytes()),{source.name:dict(date=request['date'],identity=identity)})
+
     def test_native_progress_requires_verified_publication(self):
         from panel import journal_progress
         day = '2026-01-02'

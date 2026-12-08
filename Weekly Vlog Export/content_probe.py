@@ -6,9 +6,11 @@ import subprocess
 from wve_safety import matches_sample
 
 
-def read(binary,path,seconds,video):
-    arguments = ['-map','0:v:0','-frames:v','1','-vf',
-                 'scale=64:36:force_original_aspect_ratio=decrease,pad=64:36:(ow-iw)/2:(oh-ih)/2,format=gray',
+def read(binary,path,seconds,video,rotation=0):
+    turn = {90:'transpose=clock,',-90:'transpose=cclock,'}
+    framing = (turn[rotation]+'scale=64:36:force_original_aspect_ratio=increase,crop=64:36' if rotation else
+               'scale=64:36:force_original_aspect_ratio=decrease,pad=64:36:(ow-iw)/2:(oh-ih)/2')
+    arguments = ['-map','0:v:0','-frames:v','1','-vf',framing+',format=gray',
                  '-f','rawvideo'] if video else ['-map','0:a:0?','-vn','-t','0.4','-ac','1','-ar','8000','-f','s16le']
     result = subprocess.run([str(binary),'-nostdin','-v','error','-xerror','-ss',str(seconds),'-i',
                              str(path),*arguments,'pipe:1'],capture_output=True,check=False,timeout=30)
@@ -24,11 +26,11 @@ def level(data):
     return (sum(n*n for n in samples)/max(len(samples),1))**.5
 
 
-def compare(binary,source,output,start,duration):
+def compare(binary,source,output,start,duration,rotation=0):
     mismatches = []
     for fraction in (.20,.53,.82):
         at = fraction*duration
-        expected = read(binary,source,at,True)
+        expected = read(binary,source,at,True,rotation)
         actual = read(binary,output,start+at,True)
         if not matches_sample(expected,actual):
             mismatches.append(dict(time=at,reason='Rendered picture differs from the source sample'))
@@ -58,7 +60,7 @@ def compare_pair(weekly,item,state):
             raise RuntimeError(f'Camera source changed: {path.name}')
         duration = source['duration']/1e6
         for role,output in paths.items():
-            failures = compare(binary,path,output,cursor,duration)
+            failures = compare(binary,path,output,cursor,duration,source.get('rotation',0))
             if failures:
                 raise RuntimeError(f'{role} content needs review for {path.name} at {failures[0]["time"]:.2f}s '
                                    f'from the clip start. {failures[0]["reason"]}')

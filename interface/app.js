@@ -135,14 +135,44 @@ function render(s) {
   $("mode").textContent = s.native_pilot ? "Disposable native pilot · "+s.version : s.demo ? "Isolated demo · "+s.version : s.version;
   $("review").hidden = tab!=="import" || a.status!=="review";
   if (a.status==="review") {
-    $("review-info").textContent = s.projects.length ? "Confirm the dates and outputs below." : "No incomplete exports were found for this preview.";
-    if (a.existing_pairs) $("review-info").textContent += " Existing completed pairs skipped: "+a.existing_pairs+".";
-    $("review-items").replaceChildren(...s.projects.map(p => item(
-      [p.vlog_number ? "Vlog "+p.vlog_number : null,p.date,p.clips+" recordings",
+    $("review-info").textContent = s.held.length ? "Resolve the exceptions before approving this chronological batch." :
+      s.projects.length ? "Confirm the dates and outputs below." : "No new imports were found for this preview.";
+    const rows = s.projects.map(p => item(
+      [p.vlog_number ? "Vlog "+p.vlog_number : p.proposed_number ? "Proposed Vlog "+p.proposed_number : null,
+        p.date,p.clips+" recordings",
         p.external_count ? p.external_count+" extra" : null,
+        p.landscape_count ? p.landscape_count+" rotate to landscape" : null,
         "Needs "+p.missing.join(" and "),p.missing.length<2 ? "Existing output will be reused" : null].filter(Boolean).join(" · ")
-    )),...s.held.map(d=>item(d+" needs review and is excluded.")));
-    $("approve").disabled = !s.projects.length;
+    ));
+    for (const held of s.held) {
+      const row = item([held.proposed_number && "Proposed Vlog "+held.proposed_number,held.date,
+        held.clips && held.clips+" recordings","Needs review"].filter(Boolean).join(" · "));
+      const reasons = document.createElement("ul");
+      reasons.append(...held.reasons.map(item));
+      row.append(reasons);
+      rows.push(row);
+    }
+    for (const recording of s.overnight) {
+      const row = item(recording.name+" · Assign overnight recording");
+      for (const day of recording.dates) {
+        row.append(button(day,()=>send("assign-overnight",{name:recording.name,date:day,review:s.review})));
+      }
+      rows.push(row);
+    }
+    const completed = s.completed_dates.length || a.existing_pairs;
+    if (completed) {
+      const row = item("");
+      const details = document.createElement("details");
+      const summary = document.createElement("summary");
+      summary.textContent = completed+" completed dates skipped";
+      const dates = document.createElement("p");
+      dates.textContent = s.completed_dates.join(", ");
+      details.append(summary,dates);
+      row.append(details);
+      rows.push(row);
+    }
+    $("review-items").replaceChildren(...rows);
+    $("approve").disabled = !s.projects.length || Boolean(s.held.length);
   }
   const controls = $("controls");
   const controlKey = JSON.stringify([a.status,a.run,a.retryable,Boolean(s.issue)]);
