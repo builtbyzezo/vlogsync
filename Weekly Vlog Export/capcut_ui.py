@@ -236,28 +236,51 @@ class CapCut:
         return point,field
 
     def search(self, name):
-        screen = self.home()
-        for _ in range(2):
+        for _ in range(3):
+            screen = self.home()
             point,area = self.search_controls(screen)
             screen.click(point)
-            time.sleep(.35)
-            screen = self.home()
-            hints = screen.matches('Search projects',area=area) or screen.matches('Search',area=area)
-            if not hints:
-                hints = screen.enlarged_matches('Search projects',area) or screen.enlarged_matches('Search',area)
-            if len(hints)==1:
-                break
-        else:
-            raise RuntimeError('CapCut project search field could not be verified')
-        screen.click(hints[0].center)
-        screen.text(name)
-        time.sleep(.55)
-        result = self.home()
-        hits = self.home_row(result, name)
-        if len(hits)==1:
-            return result,self.project_open_point(result,hits[0])
-        if hits:
-            raise RuntimeError('CapCut returned more than one matching title')
+            def field():
+                view = self.home()
+                hints = view.matches('Search projects',area=area) or view.matches('Search',area=area)
+                if not hints:
+                    hints = view.enlarged_matches('Search projects',area) or view.enlarged_matches('Search',area)
+                if len(hints)>1:
+                    raise RuntimeError('CapCut returned more than one project search field')
+                return (view,hints[0]) if hints else None
+            try:
+                screen,hint = wait_for(field,'the verified CapCut project search field',seconds=3)
+                screen.click(hint.center)
+                screen.text(name)
+                return self.await_search_result(name,area)
+            except (WindowChanged,WindowDisappeared):
+                continue
+            except RuntimeError as error:
+                if not str(error).startswith(('Timed out waiting for the verified CapCut project search field',
+                                              'Timed out waiting for the CapCut project query')):
+                    raise
+        raise RuntimeError(f'CapCut project search could not retain the verified query for {name}')
+
+    def await_search_result(self, name, area):
+        filtered = None
+        def exact_row():
+            nonlocal filtered
+            result = self.home()
+            query = result.matches(name,area=area) or result.enlarged_matches(name,area,scale=2)
+            if len(query)!=1:
+                filtered = None
+                return None
+            filtered = result
+            hits = self.home_row(result,name)
+            if len(hits)>1:
+                raise RuntimeError('CapCut returned more than one matching title')
+            return (result,self.project_open_point(result,hits[0])) if hits else None
+        try:
+            return wait_for(exact_row,'the CapCut project query and exact result',seconds=7)
+        except RuntimeError as error:
+            if not str(error).startswith('Timed out waiting for the CapCut project query') or filtered is None:
+                raise
+        result = filtered
         # Some all-numeric titles are skipped by OCR. Navigate the single search
         # result only, then require the exact project lock and native dialog title.
         duration = result.unique('Duration')

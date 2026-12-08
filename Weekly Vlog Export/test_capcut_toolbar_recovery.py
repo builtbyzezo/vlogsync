@@ -78,6 +78,20 @@ class ToolbarTests(unittest.TestCase):
             self.assertIs(self.ui.await_home(),self.screen)
         self.assertEqual(self.ui.screen.call_count,2)
 
+    def test_search_waits_for_the_query_before_accepting_a_visible_project(self):
+        unfiltered, filtered = Mock(),Mock()
+        unfiltered.matches.return_value = []
+        unfiltered.enlarged_matches.return_value = []
+        filtered.matches.return_value = [Box(1000,619,86,13)]
+        self.ui.home = Mock(side_effect=(unfiltered,filtered))
+        row = Box(310,710,80,17)
+        self.ui.home_row = Mock(return_value=[row])
+        self.ui.project_open_point = Mock(return_value=(330,718))
+        with patch('desktop_controls.time.sleep'):
+            self.assertEqual(self.ui.await_search_result('Fixture title',Box(950,595,350,55)),
+                             (filtered,(330,718)))
+        self.ui.home_row.assert_called_once_with(filtered,'Fixture title')
+
 
 class JournalRecoveryTests(unittest.TestCase):
     def test_a_filtered_home_searches_for_the_exact_waiting_job(self):
