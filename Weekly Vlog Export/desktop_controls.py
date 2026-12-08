@@ -181,10 +181,14 @@ def process_image(process):
     return None
 
 
+class WindowDisappeared(RuntimeError):
+    pass
+
+
 def rect(handle):
     out = wt.RECT()
     if not user.GetWindowRect(handle, ct.byref(out)):
-        raise RuntimeError('A CapCut window disappeared')
+        raise WindowDisappeared('A CapCut window disappeared')
     return Box(out.left, out.top, out.right - out.left, out.bottom - out.top)
 
 

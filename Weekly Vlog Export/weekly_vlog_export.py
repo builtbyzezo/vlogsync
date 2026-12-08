@@ -605,6 +605,17 @@ def reconcile_native(plan, ui, jobs, kind):
     view = ui.navigate_home()
     for item in pending:
         rows = ui.home_row(view,item['title'])
+        if not rows:
+            # The Home list can still be filtered to the last opened draft.
+            try:
+                view,_ = ui.search(item['title'])
+            except RuntimeError:
+                if exports.target(item['date'],kind).is_file():
+                    continue
+                raise
+            rows = ui.home_row(view,item['title'])
+        if exports.target(item['date'],kind).is_file():
+            continue
         if len(rows)!=1:
             raise RuntimeError(f'Cannot verify native queue state after restart: {item["title"]}')
         text = view.row_text(rows[0]).casefold()

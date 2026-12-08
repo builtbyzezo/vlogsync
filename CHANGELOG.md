@@ -3,6 +3,7 @@
 ## 1.4.2
 
 - Make CapCut Home project search resilient to a failed OCR pass while still requiring unique and aligned toolbar anchors.
+- Re-read transient export setup before submission and ignore a qualified window handle that closes during native window enumeration.
 - Checkpoint the export queue before project preparation. Resume an approved run with its existing drafts and numbers, and require reconciliation if the queue journal is missing and earlier export evidence exists.
 
 - Rotate every supported portrait recording into landscape in the shared CapCut draft for the 1080p master and 720p proxy. The controller uses both the coded dimensions and the display matrix. A uniform scale fills the 16:9 canvas while preserving proportions.

@@ -4,7 +4,7 @@ import re
 import subprocess
 import time
 
-from desktop_controls import Box, Screen, focused_edit, foreground, interactive_desktop, pid, process_image, rect, title, user, wait_for
+from desktop_controls import Box, Screen, WindowDisappeared, focused_edit, foreground, interactive_desktop, pid, process_image, rect, title, user, wait_for
 from deployment import CAPCUT_BUILD
 
 
@@ -17,8 +17,20 @@ class CapCut:
             raise RuntimeError('CapCut 9.8.0.4213 is required to use the qualified desktop controls')
 
     def windows(self, name):
-        return [h for h, p, t in self.exporter.windows()
-                if t == name and process_image(p) == self.binary and rect(h).w > 0]
+        return list(self.visible_windows(name))
+
+    def visible_windows(self, name):
+        windows = {}
+        for handle, owner, caption in self.exporter.windows():
+            if caption!=name or process_image(owner)!=self.binary:
+                continue
+            try:
+                bounds = rect(handle)
+            except WindowDisappeared:
+                continue
+            if bounds.w>0:
+                windows[handle] = bounds
+        return windows
 
     def focus(self, hwnd):
         if process_image(pid(hwnd)) != self.binary:
@@ -56,20 +68,21 @@ class CapCut:
             'foreground_is_capcut': process_image(pid(foreground_window)) == self.binary,
             'main_windows': [
                 {'width': bounds.w, 'height': bounds.h, 'minimized': bool(user.IsIconic(handle))}
-                for handle in self.windows('CapCut') if (bounds := rect(handle))
+                for handle,bounds in self.visible_windows('CapCut').items()
             ],
             'project_locks': sum(1 for _ in self.exporter.ROOT.glob('*/.locked')),
         }
 
     def current_window(self, name):
-        candidates = self.windows(name)
+        windows = self.visible_windows(name)
+        candidates = list(windows)
         fg = user.GetForegroundWindow()
         if name=='CapCut':
-            candidates = [h for h in candidates if (bounds := rect(h)).w >= 640 and bounds.h >= 480]
+            candidates = [h for h in candidates if windows[h].w>=640 and windows[h].h>=480]
         if name=='CapCut' and len(candidates)>1:
             # Notifications share the main title. Separate them using relative area,
             # independent of the monitor resolution and Windows display scaling.
-            sizes = {h:r.w*r.h for h in candidates if (r := rect(h))}
+            sizes = {h:windows[h].w*windows[h].h for h in candidates}
             largest = max(sizes.values())
             primary = [h for h,area in sizes.items() if 4*area > largest]
             if fg in primary:
@@ -142,6 +155,8 @@ class CapCut:
                 screen = self.screen(window)
                 if len(screen.matches('Projects'))==1 and len(screen.matches('Create project'))==1:
                     return screen
+            except WindowDisappeared:
+                return None
             except RuntimeError as exc:
                 fg = user.GetForegroundWindow()
                 if 'lost the foreground' in str(exc) and process_image(pid(fg)) == self.binary:

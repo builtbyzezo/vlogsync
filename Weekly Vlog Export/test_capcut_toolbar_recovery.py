@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from capcut_ui import CapCut
-from desktop_controls import Box
+from desktop_controls import Box, WindowDisappeared
 import weekly_vlog_export as weekly
 
 
@@ -59,8 +59,32 @@ class ToolbarTests(unittest.TestCase):
             self.ui.verify_empty_import_queue({'projects':[{'title':'Window fixture'}]})
         self.ui.exporter.ROOT.glob.assert_not_called()
 
+    def test_closed_popup_does_not_hide_the_remaining_qualified_home(self):
+        self.ui.binary = Path('Qualified CapCut.exe')
+        self.ui.exporter = SimpleNamespace(windows=lambda: [(10,1,'CapCut'),(20,1,'CapCut'),(30,2,'CapCut')])
+        with (patch('capcut_ui.process_image',side_effect=lambda p:self.ui.binary if p==1 else Path('Other.exe')),
+              patch('capcut_ui.rect',side_effect=(WindowDisappeared(),Box(0,0,1576,1051))) as rect,
+              patch('capcut_ui.user') as user):
+            user.GetForegroundWindow.return_value = 20
+            self.assertEqual(self.ui.current_window('CapCut'),20)
+            self.assertEqual(rect.call_count,2)
+
 
 class JournalRecoveryTests(unittest.TestCase):
+    def test_a_filtered_home_searches_for_the_exact_waiting_job(self):
+        ui = Mock()
+        ui.search.return_value = (Mock(),(326,704))
+        ui.search.return_value[0].row_text.return_value = 'Fixture project Waiting to export...'
+        ui.home_row.side_effect = ([],[Box(300,694,92,19)])
+        plan = {'projects':[{'date':'2030-04-03','title':'Fixture project'}]}
+        jobs = {'2030-04-03':{'state':'queued'}}
+        with TemporaryDirectory() as directory:
+            with patch.object(weekly.exports,'target',return_value=Path(directory)/'unwritten.mp4'):
+                weekly.reconcile_native(plan,ui,jobs,'Master')
+        ui.search.assert_called_once_with('Fixture project')
+        ui.search.return_value[0].row_text.assert_called_once()
+        self.assertEqual(jobs['2030-04-03']['state'],'queued')
+
     def test_focus_change_rechecks_the_setup_before_submission(self):
         screen = Mock(bounds=Box(0,0,640,500))
         screen.check.side_effect = (RuntimeError('CapCut lost focus or moved before input. No action sent.'),

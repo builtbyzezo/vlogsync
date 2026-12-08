@@ -64,7 +64,7 @@ After a crash, inspect the same plan and queued or completed jobs. A lost native
 
 If CapCut Home reports zero matches for a visible **Project Sync** label, use the 1.4.2 recovery build or later. Project search checks the Home capture and bounded crops at several scales. Both toolbar labels must be uniquely identified and aligned before VlogSync clicks the search slot and checks the search field. The Project Sync label is a position reference. Cloud upload and editor handoff confirmations remain manual. The export setup retries a transient focus change only before any native submission is recorded.
 
-If an approved run stops before submitting anything, use **Resume approved run** to keep its reservations and verified drafts. A missing queue journal can be created only when no earlier submission or output evidence exists and the native queue is clear. A missing journal accompanied by receipts, outputs, or a recovery snapshot requires reconciliation.
+Use **Resume approved run** to keep its reservations and verified drafts. If CapCut Home is still filtered, recovery searches for the exact queued project and verifies the native status without opening it. A missing queue journal can be created only when no earlier submission or output evidence exists and the native queue is clear. A missing journal accompanied by receipts, outputs, or a recovery snapshot requires reconciliation.
 
 ### Configuration and migration
 
