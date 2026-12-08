@@ -92,8 +92,74 @@ class ToolbarTests(unittest.TestCase):
                              (filtered,(330,718)))
         self.ui.home_row.assert_called_once_with(filtered,'Fixture title')
 
+    def test_offscreen_project_can_be_found_without_a_search_query(self):
+        first, second = Mock(),Mock()
+        first.bounds = Box(0,0,1576,1051)
+        first.unique.return_value = Box(301,614,69,17)
+        first.matches.side_effect = lambda label,**kw: [Box(380,666,31,12)]
+        row = Box(380,721,80,17)
+        self.ui.await_home = Mock(side_effect=(first,second))
+        self.ui.home_row = Mock(side_effect=([],[row]))
+        self.ui.project_open_point = Mock(return_value=(330,730))
+        self.ui.search_query = Mock()
+        with patch('capcut_ui.time.sleep'):
+            self.assertEqual(self.ui.search('Fixture title'),(second,(330,730)))
+        first.scroll.assert_called_once()
+        self.ui.search_query.assert_not_called()
+        first.click.assert_not_called()
+
+    def test_scrolled_home_uses_the_toolbar_and_aligned_list_columns(self):
+        labels = {'Projects':[Box(300,410,70,18)],'Name':[Box(375,466,32,13)],
+                  'Size':[Box(1107,466,30,13)],'Duration':[Box(1250,466,48,13)],
+                  'Trash':[Box(1346,411,38,13)]}
+        self.screen.matches.side_effect = lambda name,**kw: labels.get(name,[])
+        self.assertTrue(self.ui.is_home(self.screen))
+        labels['Duration'] = [Box(1250,500,48,13)]
+        self.assertFalse(self.ui.is_home(self.screen))
+
 
 class JournalRecoveryTests(unittest.TestCase):
+    def test_resume_reconciles_late_outputs_from_both_roles_before_ui(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            day = '2030-04-03'
+            item = dict(date=day,title='Fixture project',output_stem='Vlog 1')
+            plan = dict(projects=[item])
+            state = dict(rounds={'Master':{day:dict(state='queued',title=item['title'],submitted=100)},'Proxy':{}})
+            def target(date,role):
+                return root/role/'Vlog 1.mp4'
+            for role in ('Master','Proxy'):
+                output = target(day,role)
+                output.parent.mkdir()
+                output.write_bytes(b'fixture')
+                weekly.reliability.atomic(root/f'{day}-{role}-trigger.json',dict(path=str(output),timestamp=101))
+            with (patch.object(weekly.exports,'target',side_effect=target),
+                  patch.object(weekly,'save') as save,
+                  patch.object(weekly,'output_info',return_value={}) as verify,
+                  patch.object(weekly.time,'sleep'),
+                  patch.object(weekly.time,'monotonic',side_effect=(0,0,13,13))):
+                weekly.reconcile_saved_outputs(plan,state,root/'queue.json')
+                self.assertEqual(verify.call_count,2)
+                for role in ('Master','Proxy'):
+                    self.assertEqual(state['rounds'][role][day]['state'],'complete')
+                save.assert_called_once_with(root/'queue.json',state)
+
+    def test_conflicting_receipt_protects_job_without_verifying_or_resubmitting(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            day = '2030-04-03'
+            item = dict(date=day,title='Fixture project',output_stem='Vlog 1')
+            state = dict(rounds={'Master':{},'Proxy':{}})
+            output = root/'Vlog 1.mp4'
+            output.write_bytes(b'foreign file')
+            weekly.reliability.atomic(root/f'{day}-Master-trigger.json',
+                                     dict(path=str(root/'other.mp4'),timestamp=101))
+            with (patch.object(weekly.exports,'target',side_effect=lambda d,r: output if r=='Master' else root/'no.mp4'),
+                  patch.object(weekly,'output_info') as verify):
+                weekly.reconcile_saved_outputs(dict(projects=[item]),state,root/'queue.json',checkpoint=False)
+            verify.assert_not_called()
+            self.assertEqual(state['rounds']['Master'][day]['state'],'held')
+            self.assertIn('receipt_issue',state['rounds']['Master'][day])
     def test_a_filtered_home_searches_for_the_exact_waiting_job(self):
         ui = Mock()
         ui.search.return_value = (Mock(),(326,704))

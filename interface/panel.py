@@ -20,9 +20,8 @@ HERE = Path(__file__).resolve().parent
 ENGINE = HERE.parent / 'Weekly Vlog Export'
 sys.path.insert(0, str(ENGINE))
 import numbering
-from wve_safety import atomic, diagnostic
+from wve_safety import VERSION, atomic, diagnostic
 
-VERSION = '1.4.2'
 ROLES = ('Master', 'Proxy')
 NAMES = {'extra':'Extra Footage','master':'1080p Master Vlogs',
          'proxy':'720p Editor Proxies','edited':'Edited Videos'}
@@ -116,9 +115,16 @@ class Panel:
         current = numbering.status(numbering.read(self.ledger))
         run = s.get('run')
         if self.live and isinstance(run,str) and RUN.fullmatch(run):
-            queue = read(self.runs/run/'queue.json',{})
-            plan = read(self.runs/run/'plan.json',{})
-            s.update(journal_progress(plan,queue))
+            from editor_handoff import store
+            run_dir = self.runs/run
+            queue = read(run_dir/'queue.json',{})
+            plan = read(run_dir/'plan.json',{})
+            editor = read(store(self,create=False),{}) if not self.native_pilot else {}
+            s.update(journal_progress(plan,queue,run_dir=run_dir,editor=editor,
+                                      processing=s['status']=='processing' and s.get('phase')=='exports'))
+            s['resume_available'] = (s['status'] in ('paused','error')
+                                     and bool(plan.get('projects')) and self.preview.is_file()
+                                     and sealed(self.preview)==s.get('review'))
         issue = None
         if s['status'] in ('error','interrupted'):
             issue = dict(controller=VERSION,operation=s.get('operation','Import Vlogs'),
@@ -173,10 +179,8 @@ class Panel:
                 return
             if name=='clearance' and not busy:
                 if self.live and not self.native_pilot:
-                    result = subprocess.run([sys.executable,'-B',str(ENGINE/'phase1_control.py'),'camera-assessment'],
-                                            env=self.env,capture_output=True,text=True,timeout=600,creationflags=CREATE)
-                    if result.returncode==0:
-                        return json.loads(result.stdout)
+                    return self.spawn('camera-clearance',{'previous_activity':read(self.state,{'status':'ready'}),
+                                                           'run':activity.get('run')})
                 return {'safe_to_disconnect':False,'safe_to_format':False,
                         'issues':['No current qualified recording coverage is available. Keep the originals.']}
             if name=='settings' and not busy:
@@ -247,7 +251,7 @@ class Panel:
                     raise ValueError('Confirm the power action for this run.')
                 return self.spawn('approve',{'review':status['review'],'power':'none' if self.native_pilot else power})
             if (name in ('resume','retry') and mode in ('paused','error') and activity.get('run')
-                    and (mode=='paused' or name=='retry' or not activity.get('retryable'))):
+                    and (not self.live or activity.get('resume_available'))):
                 return self.spawn(name,dict(run=activity['run'],role=data.get('role'),date=data.get('date'),
                                             review=activity.get('review'),power='none'))
             raise ValueError('That action is unavailable in the current operation state.')
@@ -272,7 +276,8 @@ class Panel:
             raise ValueError('The previous controller is finishing. Try again in a moment.')
         previous=read(self.state,{'status':'ready'})
         atomic(self.state,{**previous,**payload,'status':'scanning' if action=='scan' else 'processing',
-                           'operation':'Scanning recordings' if action=='scan' else 'Preparing exports',
+                           'operation':{'scan':'Scanning recordings','resume':'Reconciling approved run',
+                                        'camera-clearance':'Preserving camera files'}.get(action,'Preparing exports'),
                            'message':'','run':payload.get('run'),'editor_operation':action=='editor-export','editor_retrieval':action=='editor-retrieve-batch'})
         try:
             self.child=subprocess.Popen([sys.executable,'-B',str(Path(__file__)), '--workspace',str(self.root),
@@ -283,25 +288,66 @@ class Panel:
             raise
 
 
-def journal_progress(plan, queue):
+def journal_progress(plan, queue, *, run_dir=None, editor=None, processing=False):
     rounds=queue.get('rounds',{})
     projects=plan.get('projects',[])
     count=sum(rounds.get(r,{}).get(i['date'],{}).get('state')=='complete' for i in projects for r in ROLES)
     failed=[{'role':r,'date':i['date']} for i in projects for r in ROLES
             if rounds.get(r,{}).get(i['date'],{}).get('state')=='failed']
-    active=[(i,r) for i in projects for r in ROLES
-            if rounds.get(r,{}).get(i['date'],{}).get('state') in ('triggered','queued')]
+    submitted = rendered = delivered = prepared = 0
+    holds = []
+    active = []
+    editor = editor or {}
+    for item in projects:
+        day = item['date']
+        editor_row = editor.get(str(item.get('vlog_number')),{})
+        prepared += bool(editor_row.get('draft_id') and editor_row.get('date')==day)
+        for role in ROLES:
+            row = rounds.get(role,{}).get(day,{})
+            state = row.get('state')
+            protected = row.get('receipt_issue') or row.get('recovery_hold')
+            receipt = run_dir is not None and (run_dir/f'{day}-{role}-trigger.json').is_file()
+            submitted += bool(receipt or (run_dir is None and row.get('submitted')))
+            path = Path(plan.get('output',''))/role/(item.get('output_stem',day)+'.mp4')
+            found = False
+            if receipt and state!='complete':
+                try:
+                    info = path.stat()
+                    found = info.st_size>0 and time.time()-info.st_mtime>=12
+                except OSError:
+                    pass
+            rendered += state=='complete' or found
+            delivered += queue.get('delivery',{}).get(role,{}).get(day,{}).get('transaction',{}).get('state')=='verified'
+            if protected:
+                holds.append(dict(date=day,role=role,reason=protected))
+            if processing and state=='queued' and not protected and not found:
+                active.append((item,role))
     i,r=active[0] if active else ({},None)
     delivery=queue.get('delivery',{})
     pairs=sum(all(delivery.get(r,{}).get(i['date'],{}).get('transaction',{}).get('state')=='verified'
                   for r in ROLES) for i in projects)
     return dict(done=count,total=2*len(projects),completed=pairs,remaining=len(projects)-pairs,
+                submitted=submitted,rendered=rendered,verified=count,delivered=delivered,
+                editor_prepared=prepared,editor_total=len(projects),holds=holds,
                 failed=len(failed),retryable=failed,vlog=i.get('vlog_number'),role=r)
+
+
+def update_clearance(panel, saved):
+    from phase2_bridge import command
+    try:
+        result = command(panel,'phase1_control.py','camera-preserve')
+        result.check_returncode()
+        saved['camera_clearance'] = json.loads(result.stdout)
+    except (OSError,ValueError,subprocess.SubprocessError):
+        saved['camera_clearance'] = {'safe_to_format':False,'issues':['Camera preservation could not be verified.']}
+    atomic(panel.state,saved)
 
 
 def worker(panel, action, data):
     from simulated_controller import simulate
     try:
+        if action=='camera-clearance' and panel.live and not panel.native_pilot:
+            return update_clearance(panel,data['previous_activity'])
         if action=='editor-retrieve-batch':
             from editor_handoff import retrieve_job
             return retrieve_job(panel,data['picks'])
@@ -323,15 +369,23 @@ def worker(panel, action, data):
             numbers=[p['vlog_number'] for p in plan.get('projects',[]) if not p.get('existing')]
             try:
                 if numbers:
+                    saved.update(status='processing',phase='editor-preparation',operation='Preparing editor projects',
+                                 message='Verified exports will be reused.')
+                    atomic(panel.state,saved)
                     state=record_new_pairs(panel,numbers)
                     if read(panel.config,{}).get('auto_prepare',True) is True:
                         prepare(panel,state,numbers,True,just_exported=True)
                         atomic(path,state)
                         saved['message']='Local publication verified. Editor projects prepared for native upload.'
-                        atomic(panel.state,saved)
+                    else:
+                        saved['message']='Local publication verified. Automatic editor preparation is off.'
+                    saved.update(status='complete',phase='complete',operation='Import complete')
+                    atomic(panel.state,saved)
             except (OSError,ValueError,RuntimeError) as error:
-                saved['message']='Import complete. Editor preparation held: '+diagnostic(error,saved.get('run'))['message']
+                saved.update(status='error',message='Editor preparation held: '+diagnostic(error,saved.get('run'))['message'])
                 atomic(panel.state,saved)
+            if saved.get('status')=='complete':
+                update_clearance(panel,saved)
     except Exception as e:
         saved=read(panel.state,{})
         saved.update(status='error',message=diagnostic(e,saved.get('run'))['message'])

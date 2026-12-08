@@ -1,5 +1,6 @@
 """Explicit run requests and read-only camera clearance assessment."""
 import argparse
+import hashlib
 from filesystem_delivery import folders
 from datetime import datetime, timezone
 import json
@@ -46,7 +47,9 @@ def preserved_ancillary(volume, dcim, assets, permanent, local):
                 evidence = catalog.get(key)
                 if not evidence:
                     continue
-                paths = (source,receipt.parent/key,local_batch/key)
+                from deployment import under
+                relative = evidence.get('archive_path',key)
+                paths = (source,under(receipt.parent,relative),under(local_batch,relative))
                 if all(path.is_file() and path.stat().st_size==evidence['bytes']
                        and reliability.digest(path)==evidence['sha256'] for path in paths):
                     preserved.add(name)
@@ -54,24 +57,68 @@ def preserved_ancillary(volume, dcim, assets, permanent, local):
     return sorted(preserved)
 
 
-def assess():
+def archive_ancillary(volume, assets, permanent, local, *, today=None):
+    """Reuse the two-copy clearance receipt format and verified file copier."""
+    today = today or datetime.now().date().isoformat()
+    inventory = {}
+    for name in assets:
+        source = volume/name
+        weekly.exports.draft.check_path(source)
+        stamp = reliability.identity(source)
+        checksum = reliability.digest(source)
+        if stamp!=reliability.identity(source):
+            raise RuntimeError('Camera ancillary file changed during inspection')
+        is_photo = source.suffix.casefold() in ('.jpg','.jpeg','.png','.heic')
+        captured = weekly.camera.filename_time(source) if is_photo else None
+        archive = (Path('Photos')/(captured.date().isoformat() if captured else today)/name
+                   if is_photo else Path('Ancillary')/name)
+        inventory[name] = dict(bytes=stamp[0],sha256=checksum,archive_path=archive.as_posix())
+    if not inventory:
+        return
+    seal = hashlib.sha256(json.dumps(inventory,sort_keys=True).encode()).hexdigest()[:16]
+    batch = f'{today} camera-{seal}'
+    for root in (local,permanent):
+        folder = root/batch
+        for name, proof in inventory.items():
+            source = volume/name
+            target = folder/proof['archive_path']
+            target.parent.mkdir(parents=True,exist_ok=True)
+            weekly.exports.draft.check_path(target.parent)
+            if target.exists():
+                if target.stat().st_size!=proof['bytes'] or reliability.digest(target)!=proof['sha256']:
+                    raise RuntimeError(f'Existing camera archive copy differs for {name}')
+                continue
+            transaction = dict(signature=reliability.identity(source),sha256=proof['sha256'],state='staging')
+            reliability.publish_file(source,target,target.with_name(target.name+'.partial'),transaction,lambda:None)
+        receipt = folder/'verification.json'
+        if receipt.exists():
+            if json.loads(receipt.read_bytes())!=inventory:
+                raise RuntimeError('Existing camera archive receipt differs')
+        else:
+            reliability.atomic(receipt,inventory)
+
+
+def assess(*, preserve=False):
     weekly.configure_production()
-    audit = weekly.exports.draft.read(weekly.CAMERA_AUDIT)
-    reviewed = weekly.exports.draft.read(weekly.exports.REVIEW)['groups']
+    root = weekly.camera_path()
+    seen = {p.name:weekly.camera.sampled_id(p) for p in weekly.camera.discover_videos(root)}
+    audit = weekly.camera.read_json(weekly.CAMERA_AUDIT,{'groups':[],'recordings':0})
+    reviewed = weekly.camera.read_json(weekly.exports.REVIEW,{'groups':[]})['groups']
     approved = {row['date']:row['ordered_identities'] for row in audit['groups']}
     expected = {}
     issues = []
-    if len(reviewed)!=len(approved):
+    historical_present = any(Path(c['path']).name in seen for group in reviewed for c in group['clips'])
+    if historical_present and len(reviewed)!=len(approved):
         issues.append('The review and approved date counts differ.')
     for group in reviewed:
-        if [clip['identity'] for clip in group['clips']]!=approved.get(group['vlog_date']):
+        if historical_present and [clip['identity'] for clip in group['clips']]!=approved.get(group['vlog_date']):
             issues.append('Saved order differs from verified date '+group['vlog_date'])
         for clip in group['clips']:
             name = Path(clip['path']).name
             if name in expected:
                 issues.append('Duplicate saved source '+name)
             expected[name] = clip['identity']
-    if len(expected)!=audit['recordings']:
+    if historical_present and len(expected)!=audit['recordings']:
         issues.append('Approved inventory count differs.')
     records = weekly.MANAGER_ROOT/'Records'
     comparison = weekly.camera.read_json(records/'Phase 1 retained pairs content qualification - 2026-11-24.json',{}).get('groups',{})
@@ -85,6 +132,9 @@ def assess():
         day = row['date']
         ids = tuple(row['ordered_identities'])
         evidence = comparison.get(day,{})
+        if not set(evidence.get('clips',{}))&seen.keys() and not any(
+                expected.get(name) in ids for name in seen):
+            continue
         clocks = evidence.get('signatures',{})
         if not all(
             (role in keep.get(ids,{}) and row['recognized'][role]['signature']==clocks.get(role))
@@ -123,6 +173,8 @@ def assess():
             if proof.get('identities')!=ids or proof.get('samples_per_clip_per_output',0)<3:
                 continue
             source_names = [Path(source['path']).name for source in item['sources']]
+            if not set(source_names)&seen.keys():
+                continue
             if len(source_names)!=len(ids) or len(set(source_names))!=len(ids) or set(source_names)&expected.keys():
                 continue
             for role, folder in destinations.items():
@@ -135,7 +187,8 @@ def assess():
                     or proof.get('signatures',{}).get(role)!=sig or txn.get('signature')!=sig
                     or txn.get('state')!='verified' or Path(delivery.get('destination',''))!=path
                     or not path.is_file() or path.stat().st_size!=sig[0]
-                    or reliability.digest(path)!=txn.get('sha256')):
+                    or not re.fullmatch(r'[0-9a-f]{64}',txn.get('sha256',''))
+                    or not delivery_intact(path,txn,queue['publication_finished'])):
                     issues.append(f'Published {role.lower()} verification unavailable for Vlog {number}.')
                     break
             else:
@@ -144,15 +197,17 @@ def assess():
                 expected.update(zip(source_names,ids,strict=True))
                 candidates.update(zip(source_names,ids,strict=True))
 
-    root = weekly.camera_path()
-    seen = {p.name:weekly.camera.sampled_id(p) for p in weekly.camera.discover_videos(root)}
     if any(p.is_file() and p.suffix.casefold() in weekly.extra_footage.VIDEO for p in weekly.extra_footage.ROOT.rglob('*')):
         issues.append('Extra Footage must be reconciled before format clearance.')
     dcim = root.parent
     volume = dcim.parent
     other = ancillary_files(volume, root, seen)
-    preserved = preserved_ancillary(volume, dcim, other, records/'Camera preservation',
-                                    Path.home()/'Pictures'/'VlogSync Camera Preservation')
+    permanent = records/'Camera preservation'
+    local = Path.home()/'Pictures'/'VlogSync Camera Preservation'
+    preserved = preserved_ancillary(volume,dcim,other,permanent,local)
+    if preserve:
+        archive_ancillary(volume,sorted(set(other)-set(preserved)),permanent,local)
+        preserved = preserved_ancillary(volume,dcim,other,permanent,local)
     uncovered = sorted(set(other)-set(preserved))
     if uncovered:
         issues.append('Camera files without verified preservation: '+', '.join(uncovered))
@@ -162,28 +217,43 @@ def assess():
         weekly.exports.draft.require_idle(weekly.exports.ROOT)
     except RuntimeError:
         pending=True
-    result = reliability.clearance(expected,seen,candidates,issues=issues,native_pending=pending)
+    current = {name:value for name,value in expected.items() if name in seen}
+    result = reliability.clearance(current,seen,candidates,issues=issues,native_pending=pending)
     result['content_scope']='Three sampled source windows per retained role plus the baseline timing and integrity audit.'
     result['other_camera_assets']=other
     result['uncovered_camera_assets']=uncovered
     result['other_camera_assets_preserved']=preserved
     result['disconnect_status'] = ('CapCut or another renderer is open, or a project lock remains. Close it normally before ejecting.' if pending else
                                    'CapCut is closed and the archive renderer is idle. Eject normally.')
-    result.update(expected=len(expected),observed=len(seen),camera=str(root),
+    result.update(expected=len(current),observed=len(seen),camera=str(root),
                   assessed=datetime.now(timezone.utc).isoformat(),production_pairs=verified_pairs)
     return result
 
 
+def delivery_intact(path, transaction, published):
+    if 'destination_signature' in transaction:
+        return reliability.identity(path)==transaction['destination_signature']
+    # Legacy verified receipts have no destination stamp. Reuse the verification
+    # only while the current revision predates the saved publication checkpoint.
+    return path.stat().st_mtime<=published
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action',choices=('pause','resume','cancel','status','camera-assessment','retry-failed','troubleshooting'))
+    parser.add_argument('action',choices=('pause','resume','cancel','status','camera-assessment','camera-preserve','retry-failed','troubleshooting'))
     parser.add_argument('run',nargs='?')
     parser.add_argument('--role',choices=('Master','Proxy'))
     parser.add_argument('--date')
     args = parser.parse_args()
-    if args.action=='camera-assessment':
+    if args.action in ('camera-assessment','camera-preserve'):
         try:
-            result = assess()
+            if args.action=='camera-preserve':
+                with weekly.local_lock().open('a+b') as lock:
+                    lock.seek(0)
+                    weekly.msvcrt.locking(lock.fileno(),weekly.msvcrt.LK_NBLCK,1)
+                    result = assess(preserve=True)
+            else:
+                result = assess()
         except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
             report = reliability.diagnostic(error,None)
             result = {'safe_to_disconnect':False,'safe_to_format':False,

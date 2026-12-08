@@ -4,8 +4,12 @@ import re
 import subprocess
 import time
 
-from desktop_controls import Box, Screen, WindowChanged, WindowDisappeared, focused_edit, foreground, interactive_desktop, pid, process_image, rect, title, user, wait_for
+from desktop_controls import Box, Screen, WindowChanged, WindowDisappeared, canonical, focused_edit, foreground, interactive_desktop, pid, process_image, rect, title, user, wait_for
 from deployment import CAPCUT_BUILD
+
+
+class ProjectLookupHeld(RuntimeError):
+    """The guarded search could not establish a unique project before submission."""
 
 
 class CapCut:
@@ -94,9 +98,27 @@ class CapCut:
 
     def home(self):
         screen = self.screen(self.get_window('CapCut'))
-        screen.unique('Projects')
-        screen.unique('Create project')
+        if not self.is_home(screen):
+            raise WindowChanged('The CapCut Home controls are not yet visible')
         return screen
+
+    @staticmethod
+    def is_home(screen):
+        headings = screen.matches('Projects')
+        if len(headings)!=1:
+            return False
+        if len(screen.matches('Create project'))==1:
+            return True
+        # The top banner scrolls out of view while the Projects area stays visible.
+        heading = headings[0]
+        header = Box(heading.x,heading.y+heading.h,screen.bounds.w-heading.x,74)
+        columns = [screen.matches(name,area=header) for name in ('Name','Size','Duration')]
+        if not all(len(hits)==1 for hits in columns):
+            return False
+        name,size,duration = [hits[0] for hits in columns]
+        toolbar = Box(screen.bounds.w//2,max(0,heading.y-27),screen.bounds.w//2,67)
+        return (name.x<size.x<duration.x and max(name.y,size.y,duration.y)-min(name.y,size.y,duration.y)<=name.h
+                and len(screen.matches('Trash',area=toolbar))==1)
 
     def leave_home(self):
         screen = self.home()
@@ -153,7 +175,7 @@ class CapCut:
                 return None
             try:
                 screen = self.screen(window)
-                if len(screen.matches('Projects'))==1 and len(screen.matches('Create project'))==1:
+                if self.is_home(screen):
                     return screen
             except (WindowChanged,WindowDisappeared):
                 return None
@@ -236,20 +258,60 @@ class CapCut:
         return point,field
 
     def search(self, name):
-        for _ in range(3):
-            screen = self.home()
-            point,area = self.search_controls(screen)
-            screen.click(point)
-            def field():
-                view = self.home()
-                hints = view.matches('Search projects',area=area) or view.matches('Search',area=area)
-                if not hints:
-                    hints = view.enlarged_matches('Search projects',area) or view.enlarged_matches('Search',area)
-                if len(hints)>1:
-                    raise RuntimeError('CapCut returned more than one project search field')
-                return (view,hints[0]) if hints else None
+        for attempt in range(2):
             try:
-                screen,hint = wait_for(field,'the verified CapCut project search field',seconds=3)
+                if result := self.browse_home(name):
+                    return result
+                return self.search_query(name)
+            except (WindowChanged,WindowDisappeared,ProjectLookupHeld):
+                if attempt:
+                    raise
+        raise RuntimeError(f'CapCut project lookup did not settle for {name}')
+
+    def browse_home(self, name):
+        """Use the guarded list when a refreshed Home drops its search field."""
+        for delta in (-120,120):
+            for _ in range(8):
+                screen = self.await_home()
+                hits = self.home_row(screen,name)
+                if len(hits)>1:
+                    raise ProjectLookupHeld(f'Expected one exact CapCut row for {name}')
+                if hits:
+                    return screen,self.project_open_point(screen,hits[0])
+                projects = screen.unique('Projects')
+                if delta<0 and projects.y<150:
+                    break
+                header = Box(projects.x,projects.y+projects.h,screen.bounds.w-projects.x,74)
+                names = screen.matches('Name',area=header)
+                durations = screen.matches('Duration',area=header)
+                if len(names)!=1 or len(durations)!=1 or abs(names[0].y-durations[0].y)>names[0].h:
+                    return None
+                point = (names[0].x+36,min(screen.bounds.h-28,names[0].y+175))
+                if point[1]<=names[0].y+35:
+                    return None
+                screen.scroll(point,delta)
+                time.sleep(.25)
+        return None
+
+    def search_query(self, name):
+        for _ in range(3):
+            screen = self.await_home()
+            point,area = self.search_controls(screen)
+            def hints(view):
+                found = view.matches('Search projects',area=area) or view.matches('Search',area=area)
+                if not found:
+                    found = view.enlarged_matches('Search projects',area) or view.enlarged_matches('Search',area)
+                if len(found)>1:
+                    raise RuntimeError('CapCut returned more than one project search field')
+                return (view,found[0]) if found else None
+            def field():
+                return hints(self.await_home())
+            try:
+                verified = hints(screen)
+                if not verified:
+                    screen.click(point)
+                    verified = wait_for(field,'the verified CapCut project search field',seconds=3)
+                screen,hint = verified
                 screen.click(hint.center)
                 screen.text(name)
                 return self.await_search_result(name,area)
@@ -259,44 +321,36 @@ class CapCut:
                 if not str(error).startswith(('Timed out waiting for the verified CapCut project search field',
                                               'Timed out waiting for the CapCut project query')):
                     raise
-        raise RuntimeError(f'CapCut project search could not retain the verified query for {name}')
+        raise ProjectLookupHeld(f'CapCut project search could not retain the verified query for {name}')
 
     def await_search_result(self, name, area):
-        filtered = None
         def exact_row():
-            nonlocal filtered
             result = self.home()
             query = result.matches(name,area=area) or result.enlarged_matches(name,area,scale=2)
             if len(query)!=1:
-                filtered = None
                 return None
-            filtered = result
             hits = self.home_row(result,name)
             if len(hits)>1:
-                raise RuntimeError('CapCut returned more than one matching title')
+                raise ProjectLookupHeld('CapCut returned more than one matching title')
             return (result,self.project_open_point(result,hits[0])) if hits else None
-        try:
-            return wait_for(exact_row,'the CapCut project query and exact result',seconds=7)
-        except RuntimeError as error:
-            if not str(error).startswith('Timed out waiting for the CapCut project query') or filtered is None:
-                raise
-        result = filtered
-        # Some all-numeric titles are skipped by OCR. Navigate the single search
-        # result only, then require the exact project lock and native dialog title.
-        duration = result.unique('Duration')
-        size = result.unique('Size',area=Box(result.bounds.w//2,duration.y-15,
-                                              result.bounds.w//2,50))
-        def rows(pattern, left, right):
-            return [round(w['y']+w['h']/2) for line in result.lines for w in line
-                    if left<=w['x']<=right and w['y']>=duration.y+30 and re.fullmatch(pattern,w['t'])]
-        dates = rows(r'(?:\d{1,2}/){1,2}\d{1,4}',result.bounds.w*9//10,result.bounds.w)
-        sizes = rows(r'\d+(?:[.,]\d+)?[KMG]B?',size.x-28,size.x+62)
-        times = rows(r'(?:\d{1,2}:){1,2}\d{2}',duration.x-32,duration.x+75)
-        matched = [y for y in dates if any(abs(y-n)<=6 for n in [*sizes,*times])]
-        if len(matched)!=1 or len(dates)!=1:
-            raise RuntimeError(f'CapCut did not show one unambiguous result for {name}')
-        label = result.unique('Name',area=Box(300,duration.y-15,result.bounds.w//3,50))
-        return result,(label.x+50,matched[0])
+        return wait_for(exact_row,'the CapCut project query and exact result',seconds=7)
+
+    def verify_project_identity(self, name):
+        root = self.exporter.ROOT
+        read = self.exporter.draft.read
+        catalog = read(root/'root_meta_info.json')['all_draft_store']
+        tokens = [canonical(part) for part in name.split()]
+        matches = []
+        for row in catalog:
+            title_tokens = [canonical(part) for part in row.get('draft_name','').split()]
+            if any(title_tokens[i:i+len(tokens)]==tokens for i in range(len(title_tokens)-len(tokens)+1)):
+                matches.append(row)
+        if len(matches)!=1 or matches[0]['draft_name']!=name:
+            raise ProjectLookupHeld(f'CapCut project name is absent or ambiguous in the local catalog: {name}')
+        metadata = read(root/name/'draft_meta_info.json')
+        if (Path(matches[0]['draft_fold_path'])!=root/name
+                or matches[0]['draft_id']!=metadata['draft_id']):
+            raise ProjectLookupHeld(f'CapCut project identity changed: {name}')
 
     def verify_empty_import_queue(self, plan):
         if any(self.windows('Export-'+item['title']) for item in plan['projects']):
@@ -328,10 +382,11 @@ class CapCut:
     def open_draft(self, name):
         result_title = 'Export-'+name
         def select():
+            self.verify_project_identity(name)
             screen = self.navigate_home()
             hits = self.home_row(screen, name)
             if len(hits)>1:
-                raise RuntimeError(f'Expected one exact CapCut row for {name}')
+                raise ProjectLookupHeld(f'Expected one exact CapCut row for {name}')
             if hits:
                 point = self.project_open_point(screen,hits[0])
             else:
@@ -609,6 +664,7 @@ class CapCut:
         return self.dialog(expected)
 
     def prepare_export(self, item, kind, path):
+        self.verify_project_identity(item['title'])
         expected = 'Export-'+item['title']
         chosen = None
         if self.windows('Select exporting path') and self.windows(expected):

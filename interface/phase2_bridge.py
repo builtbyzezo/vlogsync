@@ -37,6 +37,12 @@ def execute(panel, action, payload):
         digest=payload['review']
         if not RUN.fullmatch(run) or sealed(panel.preview)!=digest:
             raise ValueError('The frozen preview no longer matches the saved run.')
+        if action=='resume' and state.get('phase')=='editor-preparation':
+            if not read(panel.runs/run/'queue.json',{}).get('publication_finished'):
+                raise ValueError('Editor preparation requires verified publication.')
+            state.update(status='complete')
+            atomic(panel.state,state)
+            return
         if action=='retry':
             result=command(panel,'phase1_control.py','retry-failed',run,'--role',payload['role'],'--date',payload['date'])
             if result.returncode:
@@ -44,7 +50,8 @@ def execute(panel, action, payload):
         result=command(panel,'phase1_control.py','resume',run)
         if result.returncode:
             raise ValueError('The existing controller could not release the pause.')
-    state.update(status='processing',run=run,review=digest,operation='Preparing masters and proxies',message='')
+    state.update(status='processing',run=run,review=digest,phase='exports',
+                 operation='Resuming approved run' if action=='resume' else 'Preparing masters and proxies',message='')
     atomic(panel.state,state)
     args=['--execute-preview','--expect-review',digest]
     if payload.get('power','none')!='none':

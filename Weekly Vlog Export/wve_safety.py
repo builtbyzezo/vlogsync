@@ -10,7 +10,7 @@ import shutil
 import subprocess
 from uuid import uuid4
 
-VERSION = '1.1.0'
+VERSION = '1.4.2'
 MARGIN = 12*1024**3
 
 
@@ -88,6 +88,8 @@ def publish_file(source,final,partial,record,write):
         partial.rename(final)
         if digest(final)!=record['sha256']:
             raise RuntimeError('Final destination verification failed')
+    if record['state']!='verified':
+        record['destination_signature']=identity(final)
     record['state']='verified'
     write()
 

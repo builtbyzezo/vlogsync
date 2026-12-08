@@ -15,7 +15,7 @@ DEFAULTS = {'space':'builtbyzezo','upload':'New Vlogs ‚è©','completed':'Edited ‚
 PHASE3 = ENGINE.parent/'interface'/'Runs'/'Editor handoff'
 
 
-def store(panel):
+def store(panel, *, create=True):
     import hashlib
     workspace_key=hashlib.sha256(str(panel.root).casefold().encode()).hexdigest()[:16]
     if not panel.live:
@@ -24,7 +24,8 @@ def store(panel):
         root=PHASE3/workspace_key
     else:
         root=Path(os.environ['LOCALAPPDATA'])/'VlogSync'/'Editor handoff'/workspace_key
-    root.mkdir(parents=True, exist_ok=True)
+    if create:
+        root.mkdir(parents=True, exist_ok=True)
     return root/'editor-handoff.json'
 
 

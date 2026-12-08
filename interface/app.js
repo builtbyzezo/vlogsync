@@ -119,19 +119,48 @@ function render(s) {
   const camera = s.camera ? (a.status==="processing" || a.status==="scanning" ? "Camera in use" : "Camera connected") : "Camera disconnected";
   $("camera").lastChild.textContent = " "+camera;
   $("camera").classList.toggle("connected",s.camera);
+  const clearance = a.camera_clearance;
+  $("camera-readiness").textContent = a.status==="processing" || a.status==="scanning" ?
+    (a.operation==="Preserving camera files" ? "Checking camera format readiness…" : "") :
+    !s.camera ? "" : !clearance ? "Camera format readiness hasn’t been checked." :
+    (clearance.safe_to_format ? "Last check passed · Originals will be removed by formatting." :
+      "Last check: format on hold") +
+    (clearance.assessed ? " · "+new Date(clearance.assessed).toLocaleString() : "");
+  $("clearance-message").textContent = a.operation==="Preserving camera files" && a.status==="processing" ?
+    "Preserving files and checking saved coverage…" : !clearance ? "" :
+    [clearance.safe_to_format ? "Safe to format under the merged-export policy. Formatting removes original recordings." : "Format clearance unavailable",
+     ...(!clearance.safe_to_disconnect && clearance.disconnect_status ? [clearance.disconnect_status] : []),
+     ...(clearance.issues ?? []),
+     ...[["missing","Missing recordings"],["changed","Changed recordings"],["extra","Uncovered recordings"],
+          ["missing_strong_content_proof","Missing content evidence"]]
+       .filter(([key])=>clearance[key]?.length).map(([key,label])=>label+": "+clearance[key].join(", "))].join(" · ");
   $("next").textContent = "Vlog "+s.numbering.next_number;
   $("scan").disabled = !s.camera || (!["ready","review","complete","error"].includes(a.status) || a.status==="error" && Boolean(a.run));
   $("edit-number").disabled = (!["ready","complete","error"].includes(a.status) || a.status==="error" && Boolean(a.run));
   $("status").className = "status "+a.status;
-  $("status").textContent = labels[a.status] ?? "Check operation";
+  $("status").textContent = a.status==="error" && a.resume_available ? "Recoverable hold" :
+    labels[a.status] ?? "Check operation";
+  const stages = [
+    `${a.submitted}/${a.total} submitted`,
+    `${a.rendered}/${a.total} rendered files found`,
+    `${a.verified}/${a.total} verified locally`,
+    `${a.delivered}/${a.total} delivered`,
+    `${a.editor_prepared}/${a.editor_total} editor projects prepared`
+  ];
   $("activity-message").textContent = [
-    a.operation, a.vlog ? "Vlog "+a.vlog : "", a.role,
-    a.editor_retrieval && a.total ? `${a.done ?? 0}/${a.total} returns checked` : a.total ? `${a.completed} complete · ${a.remaining} remaining · ${a.failed} failed` : "",
+    a.operation, a.status==="processing" && a.vlog ? "Queued Vlog "+a.vlog+" "+a.role : "",
+    a.editor_retrieval && a.total ? `${a.done ?? 0}/${a.total} returns checked` :
+      a.total && a.submitted!==undefined ? stages.join(" · ") :
+      a.total ? `${a.completed} complete · ${a.remaining} remaining` : "",
+    a.failed ? `${a.failed} failed exports` : "",
+    a.holds?.length ? `${a.holds.length} outputs held for review` : "",
     a.message
   ].filter(Boolean).join(" · ") || "Ready to scan recordings.";
   $("progress").hidden = !a.total || !["processing","paused","complete","error"].includes(a.status);
   $("progress").max = a.total || 1;
   $("progress").value = a.done || 0;
+  $("progress").title = a.editor_retrieval ? "Editor returns checked" : "Locally verified exports";
+  $("progress").setAttribute("aria-label",$("progress").title);
   $("mode").textContent = s.native_pilot ? "Disposable native pilot · "+s.version : s.demo ? "Isolated demo · "+s.version : s.version;
   $("review").hidden = tab!=="import" || a.status!=="review";
   if (a.status==="review") {
@@ -175,16 +204,15 @@ function render(s) {
     $("approve").disabled = !s.projects.length || Boolean(s.held.length);
   }
   const controls = $("controls");
-  const controlKey = JSON.stringify([a.status,a.run,a.retryable,Boolean(s.issue)]);
+  const controlKey = JSON.stringify([a.status,a.phase,a.run,a.retryable,a.resume_available,Boolean(s.issue)]);
   if (controls.dataset.key!==controlKey) {
     controls.dataset.key=controlKey;
     controls.replaceChildren();
-    if (a.status==="processing" && a.run) {
+    if (a.status==="processing" && a.run && a.phase!=="editor-preparation") {
       controls.append(button("Pause",()=>send("pause")),
         button("Cancel",async()=>{ if (await confirmAction("Cancel new submissions? The controller will preserve its current progress.")) send("cancel"); }));
     }
-    if (a.status==="paused") controls.append(button("Resume",()=>send("resume")));
-    if (a.status==="error" && a.run && !a.retryable?.length)
+    if (a.resume_available || (s.demo && a.status==="paused"))
       controls.append(button("Resume approved run",()=>send("resume")));
     if (a.status==="error") for (const r of a.retryable ?? [])
       controls.append(button(`Retry Failed Exports · ${r.date} ${r.role}`,()=>send("retry",r)));
@@ -299,17 +327,7 @@ $("settings-save").onclick=async()=>{
     music_sources:{"Spotify":"https://open.spotify.com/",...($("music-site").value.trim()?{"Music discovery":$("music-site").value.trim()}:{})}})) {settingsDirty=false; $("settings").close();}
 };
 $("clearance").onclick=async()=>{
-  $("clearance-message").textContent="Checking saved coverage…";
-  const response=await send("clearance");
-  if (!response) { $("clearance-message").textContent="Clearance is unavailable."; return; }
-  const r=response.result;
-  $("clearance-message").textContent=[r.safe_to_disconnect?"Safe to disconnect":"Disconnect clearance unavailable",
-    r.safe_to_format?"Safe to format":"Format clearance unavailable",...(r.safe_to_disconnect || !r.disconnect_status ? [] : [r.disconnect_status]),
-    ...(r.issues ?? []),
-    ...[["missing","Missing recordings"],["changed","Changed recordings"],["extra","Uncovered recordings"],
-        ["missing_strong_content_proof","Missing content evidence"]]
-      .filter(([key])=>r[key]?.length).map(([key,label])=>label+": "+r[key].join(", "))
-  ].join(" · ");
+  await send("clearance");
 };
 $("edit-number").onclick=()=>{
   if (!numberDirty) {

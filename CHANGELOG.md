@@ -2,6 +2,12 @@
 
 ## 1.4.2
 
+- Preserve camera photos and required ancillary files in two verified date-based archives. Show the latest camera format-readiness result in Import.
+
+- Recover a dropped Home search query through a bounded lookup in the verified project list. Require the registered draft identity before opening export setup.
+- Reconcile both export roles from existing files and original submission receipts on resume. Protect ambiguous jobs, continue unaffected work where safe, and resume editor preparation independently after publication.
+- Show submitted, rendered, locally verified, delivered, and editor-prepared counts separately. Report the installed controller version in diagnostics.
+
 - Make CapCut Home project search resilient to a failed OCR pass while still requiring unique and aligned toolbar anchors.
 - Re-read transient export setup before submission and ignore a qualified window handle that closes during native window enumeration.
 - Checkpoint the export queue before project preparation. Resume an approved run with its existing drafts and numbers, and require reconciliation if the queue journal is missing and earlier export evidence exists.

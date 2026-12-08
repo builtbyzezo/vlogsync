@@ -397,6 +397,13 @@ class Screen:
         keys(0x11, 0x41)
         send_text(value)
 
+    def scroll(self, point, delta):
+        self.check()
+        if not self.visible_at(point):
+            raise WindowChanged('The verified CapCut project list is obscured')
+        user.SetCursorPos(self.bounds.x+point[0],self.bounds.y+point[1])
+        user.mouse_event(0x0800,0,0,delta,0)
+
 
 def wait_for(fn, description, seconds=12, poll=.35):
     end = time.monotonic() + seconds

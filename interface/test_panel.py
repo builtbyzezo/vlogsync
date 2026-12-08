@@ -109,6 +109,38 @@ class PanelTests(unittest.TestCase):
         queue['delivery'] = {role: {day: {'transaction': {'state': 'verified'}}} for role in rounds}
         self.assertEqual(journal_progress(plan, queue)['completed'], 1)
 
+    def test_stopped_progress_distinguishes_late_file_and_clears_active_job(self):
+        import os
+        from panel import journal_progress
+        root = self.panel.root
+        (root/'Master').mkdir()
+        target = root/'Master'/'Vlog 8.mp4'
+        target.write_bytes(b'fixture')
+        os.utime(target,(time.time()-20,time.time()-20))
+        day = '2030-04-03'
+        (root/f'{day}-Master-trigger.json').touch()
+        plan = dict(output=str(root),projects=[dict(date=day,vlog_number=8,output_stem='Vlog 8')])
+        queue = dict(rounds={'Master':{day:dict(state='queued')}})
+        progress = journal_progress(plan,queue,run_dir=root,processing=False)
+        self.assertEqual([progress[k] for k in ('submitted','rendered','verified','delivered','editor_prepared')],
+                         [1,1,0,0,0])
+        self.assertIsNone(progress['vlog'])
+
+    def test_editor_resume_uses_published_run_without_rendering(self):
+        from panel import atomic, sealed
+        from phase2_bridge import execute
+        panel = self.panel
+        panel.runs = panel.root/'Recovery fixtures'
+        run = 'Production-0123456789abcdef'
+        atomic(panel.preview,{'projects':[]})
+        digest = sealed(panel.preview)
+        atomic(panel.runs/run/'queue.json',{'publication_finished':True})
+        atomic(panel.state,{'status':'error','run':run,'phase':'editor-preparation'})
+        with patch('phase2_bridge.command') as command:
+            execute(panel,'resume',dict(run=run,review=digest))
+        command.assert_not_called()
+        self.assertEqual(json.loads(panel.state.read_bytes())['status'],'complete')
+
     def test_review_duplicate_pause_resume_and_reopen(self):
         self.assertEqual(self.call('scan',{})[0],200)
         preview=self.wait('review')

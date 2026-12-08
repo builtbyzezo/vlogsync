@@ -9,6 +9,7 @@
 
 <section id="import-page" aria-label="Import workflow">
 <div class="context"><strong id="camera"><span class="dot"></span> Checking camera</strong><button class="link" data-folder="extra" disabled>Open Extra Footage ↗</button></div>
+<p id="camera-readiness" aria-live="polite"></p>
 <div class="number-row"><span class="eyebrow">Next:</span> <strong id="next">—</strong><span class="separator" aria-hidden="true">|</span><button class="link" id="edit-number" disabled>Edit number</button></div>
 <div class="actions">
 <div class="import-card">
@@ -51,7 +52,7 @@
 <label class="check"><input type="checkbox" id="auto-open"> Open when the camera connects</label>
 <p class="muted">Requires the optional local watcher.</p></details>
 <details class="setting-card"><summary><strong>Camera clearance</strong><span>Check coverage</span></summary>
-<button class="outline" id="clearance">Check camera clearance</button><p id="clearance-message" aria-live="polite"></p></details>
+<button class="outline" id="clearance">Preserve camera files and check clearance</button><p id="clearance-message" aria-live="polite"></p></details>
 <div class="setting-card setting-row"><strong>VlogSync <span id="version" class="muted"></span></strong><a href="https://github.com/builtbyzezo/vlogsync" target="_blank" rel="noreferrer">GitHub ↗</a></div>
 <button class="solid" id="settings-save">Save preferences</button></div></dialog>
 <dialog id="number-dialog"><form method="dialog"><div class="dialog-header"><h2>Edit last assigned number</h2><button aria-label="Close number editor">×</button></div></form>

@@ -20,7 +20,7 @@ import traceback
 HOME = Path(__file__).resolve().parent
 sys.path.insert(0, str(HOME.parent/'CapCut Test 3'))
 import run_capcut_test3 as exports
-from capcut_ui import CapCut
+from capcut_ui import CapCut, ProjectLookupHeld
 from desktop_controls import Box, WinOcr, pid, process_image
 
 PV = exports.REVIEW.parent
@@ -566,6 +566,8 @@ def reconcile(plan, kind, entries, seen):
             if signature != record['signature']:
                 raise RuntimeError(f'A recorded file changed: {path}')
             continue
+        if record.get('state')=='held' or record.get('receipt_issue'):
+            continue
         if record.get('state') not in ('triggered', 'queued'):
             raise RuntimeError(f'An output exists without a matching submission: {path}')
         then = seen.get(day)
@@ -588,14 +590,75 @@ def reconcile(plan, kind, entries, seen):
         actual = path.stat()
         if [actual.st_size, actual.st_mtime_ns] != signature:
             continue
-        entries[day] = dict(record, state='complete', signature=signature, metadata=info,
+        clean = {key:value for key,value in record.items() if key!='recovery_hold'}
+        entries[day] = dict(clean, state='complete', signature=signature, metadata=info,
                             final_write=actual.st_mtime, verified_at=time.time())
         event(f'{kind} {day}: complete ({stat.st_size:,} bytes)')
     return sum(row['state']=='complete' for row in entries.values())
 
 
+def bind_submission_receipts(plan, state, base):
+    for kind in exports.ROUND:
+        jobs = state['rounds'][kind]
+        for item in plan['projects']:
+            day = item['date']
+            target = exports.target(day,kind)
+            original = base/f'{day}-{kind}-trigger.json'
+            retries = sorted(base.glob(f'{day}-{kind}-trigger-retry-*.json'))
+            row = jobs.get(day,{})
+            if (row.get('state')=='held' and row.get('pre_submit')
+                    and not original.exists() and not retries
+                    and not any(target.parent.glob(f'{target.stem}.*'))):
+                del jobs[day]
+                continue
+            if row.get('state') in ('complete','failed') or row.get('reused_from'):
+                continue
+            # A separately journaled explicit retry still owns its next confirmation.
+            if not row and state.get('retry_history',{}).get(kind,{}).get(day):
+                continue
+            if original.is_file():
+                try:
+                    receipts = [camera.read_json(path) for path in [original,*retries]]
+                    if (len(retries)>1 or any(Path(x['path'])!=target
+                            or not math.isfinite(x['timestamp']) or x['timestamp']<=0 for x in receipts)):
+                        raise ValueError('Receipt does not match the approved export')
+                    attempt = receipts[-1]['timestamp']
+                    if row and (row['title']!=item['title'] or row.get('retry_count',0)!=len(retries)
+                                or not 0<=attempt-row['submitted']<=300):
+                        raise ValueError('Receipt does not match the journal attempt')
+                except (OSError,ValueError,TypeError,KeyError):
+                    jobs[day] = dict(row,state=row.get('state','held'),
+                                     receipt_issue='Submission receipt and journal need reconciliation')
+                    continue
+                if not row:
+                    row = jobs[day] = dict(state='triggered',title=item['title'],submitted=attempt,
+                                          retry_count=len(retries))
+                row.pop('receipt_issue',None)
+                row.pop('recovery_hold',None)
+            elif row or retries or (not item.get('existing',{}).get(kind) and any(
+                    target.parent.glob(f'{target.stem}.*'))):
+                jobs[day] = dict(row,state=row.get('state','held'),
+                                 receipt_issue='An export or journal entry has no matching submission receipt')
+
+
+def reconcile_saved_outputs(plan, state, journal, *, checkpoint=True):
+    """Reconcile durable evidence for both roles before opening CapCut on resume."""
+    before = exports.draft.encode(state)
+    bind_submission_receipts(plan,state,journal.parent)
+    observed = {kind:{} for kind in exports.ROUND}
+    for kind in exports.ROUND:
+        reconcile(plan,kind,state['rounds'][kind],observed[kind])
+    if any(observed.values()):
+        time.sleep(12)
+        for kind in exports.ROUND:
+            reconcile(plan,kind,state['rounds'][kind],observed[kind])
+    if checkpoint and exports.draft.encode(state)!=before:
+        save(journal,state)
+
+
 def reconcile_native(plan, ui, jobs, kind):
     pending = [p for p in plan['projects'] if jobs.get(p['date'],{}).get('state') in ('triggered','queued')
+               and not jobs[p['date']].get('receipt_issue')
                and not exports.target(p['date'],kind).is_file()]
     if not pending:
         return
@@ -609,20 +672,23 @@ def reconcile_native(plan, ui, jobs, kind):
             # The Home list can still be filtered to the last opened draft.
             try:
                 view,_ = ui.search(item['title'])
-            except RuntimeError:
-                if exports.target(item['date'],kind).is_file():
-                    continue
-                raise
-            rows = ui.home_row(view,item['title'])
+                rows = ui.home_row(view,item['title'])
+            except RuntimeError as error:
+                if not exports.target(item['date'],kind).is_file():
+                    jobs[item['date']]['recovery_hold'] = str(error)
+                continue
         if exports.target(item['date'],kind).is_file():
             continue
         if len(rows)!=1:
-            raise RuntimeError(f'Cannot verify native queue state after restart: {item["title"]}')
+            jobs[item['date']]['recovery_hold'] = f'Cannot verify native queue state for {item["title"]}'
+            continue
         text = view.row_text(rows[0]).casefold()
         if 'waiting' not in text and 'exporting' not in text:
             if exports.target(item['date'], kind).is_file():
                 continue
-            raise RuntimeError(f'Native queue did not confirm {kind} {item["date"]}. No duplicate was submitted.')
+            jobs[item['date']]['recovery_hold'] = f'Native queue did not confirm {kind} {item["date"]}'
+            continue
+        jobs[item['date']].pop('recovery_hold',None)
         event(f'Recovered existing native submission for {kind} {item["date"]}')
 
 
@@ -651,7 +717,8 @@ def prepare_native_export(ui, item, kind, path):
 def queue_round(plan, ui, state, journal, kind, test):
     jobs = state['rounds'][kind]
     seen = {}
-    if sum(row['state']=='complete' for row in jobs.values())==len(plan['projects']):
+    days = {item['date'] for item in plan['projects']}
+    if all(jobs.get(day,{}).get('state')=='complete' for day in days):
         reconcile(plan,kind,jobs,seen)
         return 0
     present = [p for p in plan['projects'] if jobs.get(p['date'],{}).get('state') in ('triggered','queued')
@@ -664,7 +731,8 @@ def queue_round(plan, ui, state, journal, kind, test):
     for item in plan['projects']:
         day = item['date']
         name = 'Export-'+item['title']
-        if (jobs.get(day,{}).get('state') in ('triggered','queued','complete') and ui.windows(name)):
+        if (jobs.get(day,{}).get('state') in ('triggered','queued','complete')
+                and not jobs[day].get('receipt_issue') and ui.windows(name)):
             if jobs[day]['state']=='complete':
                 observed = ui.dialog(name)
                 if not ui.finished(observed):
@@ -682,6 +750,8 @@ def queue_round(plan, ui, state, journal, kind, test):
             break
     recover_closed_native(plan,ui,state,journal,kind)
     reconcile_native(plan, ui, jobs, kind)
+    if any(row.get('recovery_hold') for row in jobs.values()):
+        save(journal,state)
     durations = {item['date']:item['duration_us']/1e6 for item in plan['projects']}
     # A native submission may wait behind several long projects. Bound the round
     # using the approved timeline lengths as well as the standard short-run limit.
@@ -692,10 +762,12 @@ def queue_round(plan, ui, state, journal, kind, test):
         recover_closed_native(plan,ui,state,journal,kind)
         previous = sum(row['state'] in ('complete','failed') for row in jobs.values())
         count = reconcile(plan, kind, jobs, seen)
-        terminal = sum(jobs.get(item['date'],{}).get('state') in ('complete','failed')
-                       for item in plan['projects'])
-        if terminal != previous:
+        finished = sum(row['state'] in ('complete','failed') for row in jobs.values())
+        if finished != previous:
             save(journal, state)
+        terminal = sum(row['state'] in ('complete','failed','held') or
+                       bool(row.get('receipt_issue') or row.get('recovery_hold'))
+                       for day,row in jobs.items() if day in days)
         new_complete = any(row['state']=='complete' and 'submitted' in row for row in jobs.values())
         if test and kind=='Master' and new_complete and not state.get('restart_exercised'):
             state['restart_exercised'] = True
@@ -704,7 +776,11 @@ def queue_round(plan, ui, state, journal, kind, test):
             return RESTART
         if terminal == len(plan['projects']):
             return 0
-        outstanding = sum(row['state'] in ('triggered','queued') for row in jobs.values())
+        all_jobs = [row for role in state['rounds'].values() for row in role.values()]
+        outstanding = sum(row['state'] in ('triggered','queued') for row in all_jobs)
+        if outstanding>=MAX_JOBS and not any(row['state'] in ('triggered','queued') and
+                not (row.get('receipt_issue') or row.get('recovery_hold')) for row in all_jobs):
+            return 0
         request = camera.read_json(journal.with_name('control.json'),{}).get('request')
         if request in ('pause','cancel') and not outstanding:
             event(f'{request.title()} checkpoint reached. CapCut submissions for this round have drained.')
@@ -718,7 +794,13 @@ def queue_round(plan, ui, state, journal, kind, test):
                     raise RuntimeError('The local export volume has reached its free-space reserve')
                 path = exports.target(todo['date'], kind)
                 camera_check(plan)
-                screen = prepare_native_export(ui,todo,kind,path)
+                try:
+                    screen = prepare_native_export(ui,todo,kind,path)
+                except ProjectLookupHeld as error:
+                    jobs[todo['date']] = dict(state='held',pre_submit=True,recovery_hold=str(error))
+                    save(journal,state)
+                    event(f'{kind} {todo["date"]}: {error}')
+                    continue
                 if camera.read_json(journal.with_name('control.json'),{}).get('request') in ('pause','cancel'):
                     ui.cancel_unsubmitted_setup(todo)
                     continue
@@ -744,7 +826,9 @@ def queue_round(plan, ui, state, journal, kind, test):
         deadline = 0
         for submitted,day in ordered:
             deadline = max(deadline,submitted)+max(7200,durations[day]+1800)
-            if jobs[day]['state'] in ('triggered','queued') and time.time()>deadline:
+            if (jobs[day]['state'] in ('triggered','queued') and
+                    not (jobs[day].get('receipt_issue') or jobs[day].get('recovery_hold'))
+                    and time.time()>deadline):
                 raise RuntimeError(f'The native {kind} submission for {day} exceeded its bounded queue time')
         time.sleep(4)
     raise RuntimeError('The round exceeded its bounded waiting time')
@@ -753,6 +837,7 @@ def queue_round(plan, ui, state, journal, kind, test):
 def recover_closed_native(plan,ui,state,journal,kind):
     candidates=[(day,row) for day,row in state['rounds'][kind].items()
                 if row['state']=='queued' and not row.get('retry_count')
+                and not (row.get('receipt_issue') or row.get('recovery_hold'))
                 and row.get('native_pid') and process_image(row['native_pid']) is None
                 and not exports.target(day,kind).exists()]
     if not candidates:
@@ -951,6 +1036,9 @@ def run(args):
             if numbering.bind(plan['projects'],ledger)!=plan['projects']:
                 raise RuntimeError('Local plan and persistent vlog numbering differ')
             preflight(sys.modules[__name__],plan,state)
+            if not new_journal:
+                stage = 'Reconciling saved exports and submission receipts'
+                reconcile_saved_outputs(plan,state,journal)
         for kind in exports.ROUND:
             (exports.OUTPUT/kind).mkdir(parents=True, exist_ok=True)
         pending = destinations_first(plan,state)
@@ -1006,24 +1094,35 @@ def run(args):
                     except (RuntimeError,OSError,subprocess.SubprocessError) as error:
                         state.setdefault('pair_failures',{})[day] = str(error)
                     else:
+                        state.get('pair_failures',{}).pop(day,None)
                         complete.append(item)
             restore = next((p for p in plan['projects'] if
                             (exports.ROOT/p['title']/'draft_content.json').is_file()),None)
-            if restore:
+            safe_to_restore = not any(row['state'] in ('triggered','queued')
+                                      for role in state['rounds'].values() for row in role.values())
+            if restore and safe_to_restore:
                 stage = 'Restoring the 1080p HEVC preset'
                 ui.restore_master(restore)
-            state['preset_restored'] = True
-            state['complete'] = time.time()
+            if safe_to_restore:
+                state['preset_restored'] = True
+            if len(complete)==len(plan['projects']):
+                state['complete'] = time.time()
             save(journal, state)
-            if getattr(args,'after_success',None) and restore and not plan['held']:
+            if (getattr(args,'after_success',None) and restore and safe_to_restore
+                    and len(complete)==len(plan['projects']) and not plan['held']):
                 ui.navigate_home()
                 ui.leave_home()
-        event('Local exports passed. 1080p HEVC persisted after reopening the export dialog.')
+        if state.get('preset_restored'):
+            event('1080p HEVC persisted after reopening the export dialog.')
         if not args.qualification:
             stage = 'Verifying filesystem publication'
             publish(sys.modules[__name__],dict(plan,projects=complete),state,journal)
             if len(complete)!=len(plan['projects']):
-                raise RuntimeError('Unaffected verified pairs were published. One or more vlogs require review.')
+                holds = [row.get('recovery_hold') or row.get('receipt_issue')
+                         for jobs in state['rounds'].values() for row in jobs.values()
+                         if row.get('recovery_hold') or row.get('receipt_issue')]
+                raise RuntimeError(f'{len(complete)} verified pairs delivered. '+
+                                   (holds[0] if holds else 'One or more outputs need review.'))
             state['publication_finished'] = time.time()
             save(journal,state)
             store_production_record(base,plan,state)
@@ -1038,7 +1137,7 @@ def run(args):
     except (OSError, RuntimeError, ValueError) as error:
         event(f'HELD: {error}')
         report = reliability.diagnostic(error,base.name)
-        report.update(operation=stage, controller='1.2.3',
+        report.update(operation=stage,
                       vlog_numbers=[item['vlog_number'] for item in plan.get('projects',[])
                                     if item.get('vlog_number') is not None],
                       journal_exists=(base/'queue.json').is_file(),
